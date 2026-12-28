@@ -1,11 +1,43 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRight, Bike, CircleHelp, ClipboardList, MapPinned, ShieldCheck, Utensils } from "lucide-react";
+import {
+  ArrowRight,
+  Bike,
+  CircleHelp,
+  MapPinned,
+  ShieldCheck,
+  Utensils,
+} from "lucide-react";
 import { cookies } from "next/headers";
+import { signOut } from "@/app/login/actions";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
-import { signOut } from "@/app/login/actions";
+import { formatNaira } from "@/lib/fare";
+import { calculateCommission } from "@/lib/commission";
+import { calculateAvailableEarnings, hasRequiredPartnerDocuments } from "@/lib/workflows";
+import {
+  ApplicationReviewControl,
+  CommissionRuleForm,
+  DeliveryRequestForm,
+  DeliveryStatusControl,
+  FoodOrderForm,
+  FoodOrderStatusControl,
+  MenuAvailabilityControl,
+  MenuItemForm,
+  OpenDeliveryAccept,
+  OpenRideAccept,
+  PartnerApplicationForms,
+  PartnerAvailability,
+  PayoutRequestForm,
+  PayoutReviewControl,
+  RestaurantActivationControl,
+  RestaurantProfileForm,
+  RideRequestForm,
+  RideStatusControl,
+  ServicePricingForm,
+  VerificationDocumentLink,
+} from "./workflow-forms";
 
 export const metadata: Metadata = { title: "Your MOVANA" };
 
@@ -15,23 +47,51 @@ const roleContent: Record<AccountRole, { label: string; title: string; descripti
   customer: {
     label: "CUSTOMER ACCOUNT",
     title: "Your city, within reach.",
-    description: "Your MOVANA account is ready. Service booking becomes available as pricing and local operating integrations are configured.",
+    description: "Book a ride, send a package, or order pickup from an active Lagos restaurant.",
   },
   partner: {
-    label: "PARTNER SPACE",
-    title: "Let’s get you moving.",
-    description: "Your partner account is active. Job dispatch and earnings will be available after partner verification and operating services are configured.",
+    label: "DRIVER PARTNER",
+    title: "Your partner workspace.",
+    description: "See eligible requests, manage your assigned jobs, and track recorded earnings.",
   },
   restaurant: {
-    label: "RESTAURANT SPACE",
-    title: "Your restaurant, together.",
-    description: "Your restaurant account is active. Menus and order operations will be available once onboarding and service configuration are complete.",
+    label: "RESTAURANT PARTNER",
+    title: "Your restaurant workspace.",
+    description: "Keep your profile and menu current, then manage incoming pickup orders.",
   },
   admin: {
-    label: "ADMINISTRATION",
-    title: "Platform operations.",
-    description: "You have an administrator account. Operational tools will be enabled as the platform services are delivered.",
+    label: "PLATFORM ADMINISTRATION",
+    title: "Operations at a glance.",
+    description: "Review onboarding, configure approved fares and commissions, and monitor platform activity.",
   },
+};
+
+const navItems: Record<AccountRole, Array<{ href: string; label: string }>> = {
+  customer: [
+    { href: "#rides", label: "Rides" },
+    { href: "#deliveries", label: "Packages" },
+    { href: "#food", label: "Food" },
+    { href: "#history", label: "History" },
+    { href: "#partner-application", label: "Partner with us" },
+  ],
+  partner: [
+    { href: "#partner-status", label: "Availability" },
+    { href: "#incoming", label: "Incoming jobs" },
+    { href: "#active-jobs", label: "My jobs" },
+    { href: "#earnings", label: "Earnings" },
+  ],
+  restaurant: [
+    { href: "#restaurant-profile", label: "Restaurant" },
+    { href: "#menu", label: "Menu" },
+    { href: "#orders", label: "Orders" },
+    { href: "#settlements", label: "Settlements" },
+  ],
+  admin: [
+    { href: "#applications", label: "Applications" },
+    { href: "#pricing", label: "Pricing" },
+    { href: "#operations", label: "Operations" },
+    { href: "#payouts", label: "Payouts" },
+  ],
 };
 
 function isAccountRole(role: string): role is AccountRole {
@@ -48,10 +108,483 @@ function SetupMessage() {
       <section className="portal-main">
         <div className="eyebrow">ACCOUNT SPACE</div>
         <h1>Secure access is being set up.</h1>
-        <p className="portal-lede">MOVANA uses Supabase Auth and PostgreSQL. Connect a project to enable account sessions and role-protected services.</p>
-        <div className="portal-alert"><ShieldCheck size={18} /><div><strong>Supabase configuration required</strong><p>Add the public project URL and anon key to the server environment, then apply the database migration. No account data is stored in this app until a project is connected.</p></div></div>
+        <p className="portal-lede">MOVANA uses Supabase Auth and PostgreSQL. Connect a project and apply both database migrations to enable the protected workflows.</p>
+        <div className="portal-alert"><ShieldCheck size={18} /><div><strong>Supabase configuration required</strong><p>Add the public project URL and anon key, the server-only service-role key used to store signed route quotes, and apply the documented database migrations.</p></div></div>
       </section>
     </main>
+  );
+}
+
+function Section({
+  id,
+  title,
+  description,
+  children,
+}: {
+  id: string;
+  title: string;
+  description?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="dashboard-section" id={id}>
+      <div className="dashboard-section-heading">
+        <div><h2>{title}</h2>{description && <p>{description}</p>}</div>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function EmptyState({ children }: { children: React.ReactNode }) {
+  return <p className="empty-state">{children}</p>;
+}
+
+function ErrorNotice({ message }: { message: string }) {
+  return <div className="portal-error" role="alert">{message}</div>;
+}
+
+function StatusPill({ status }: { status: string }) {
+  const className = status.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-");
+  return <span className={`status-pill status-${className}`}>{status.replaceAll("_", " ")}</span>;
+}
+
+function formatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Time unavailable";
+  return new Intl.DateTimeFormat("en-NG", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: "Africa/Lagos",
+  }).format(date);
+}
+
+function RecordCard({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <article className={`record-card ${className ?? ""}`}>{children}</article>;
+}
+
+function PartnerCommissionEstimate({
+  fareMinor,
+  snapshot,
+}: {
+  fareMinor: string | number | null;
+  snapshot: Record<string, unknown>;
+}) {
+  const basisPoints = Number(snapshot.commission_basis_points);
+  if (fareMinor === null) return <small>Commission is shown after a valid fare is recorded.</small>;
+  if (!Number.isInteger(basisPoints) || basisPoints < 0 || basisPoints > 10_000) {
+    return <small>Commission rate unavailable in this quote.</small>;
+  }
+  const result = calculateCommission(BigInt(fareMinor), basisPoints);
+  return (
+    <small>
+      Partner commission {(basisPoints / 100).toFixed(2)}% ({formatNaira(result.commissionMinor)}) ·
+      estimated net {formatNaira(result.partnerNetMinor)}
+    </small>
+  );
+}
+
+function CustomerDashboard({
+  client,
+  userId,
+}: {
+  client: Awaited<ReturnType<typeof createClient>>;
+  userId: string;
+}) {
+  return renderCustomerDashboard(client, userId);
+}
+
+async function renderCustomerDashboard(
+  client: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+) {
+  const [applicationResult, rideResult, deliveryResult, orderResult, restaurantsResult] = await Promise.all([
+    client.from("partner_applications").select("kind, status, review_note").eq("applicant_id", userId).maybeSingle(),
+    client.from("rides").select("id, ride_type, status, pickup_label, dropoff_label, fare_minor, created_at").eq("customer_id", userId).order("created_at", { ascending: false }).limit(10),
+    client.from("deliveries").select("id, status, pickup_address, dropoff_address, fare_minor, created_at").eq("customer_id", userId).order("created_at", { ascending: false }).limit(10),
+    client.from("food_orders").select("id, status, items, total_minor, created_at, restaurants(name)").eq("customer_id", userId).order("created_at", { ascending: false }).limit(10),
+    client.from("restaurants").select("id, name, address").eq("is_active", true).order("name"),
+  ]);
+  const restaurantIds = (restaurantsResult.data ?? []).map((restaurant) => restaurant.id);
+  const menuResult = restaurantIds.length
+    ? await client.from("menu_items").select("id, restaurant_id, name, description, price_minor").in("restaurant_id", restaurantIds).eq("available", true).order("name")
+    : { data: [], error: null };
+  const sectionErrors = [
+    applicationResult.error,
+    rideResult.error,
+    deliveryResult.error,
+    orderResult.error,
+    restaurantsResult.error,
+    menuResult.error,
+  ].filter(Boolean);
+
+  return (
+    <>
+      {sectionErrors.length > 0 && <ErrorNotice message="Some MOVANA records could not be loaded. Check that both migrations are applied and refresh the page." />}
+      <div className="customer-hero-grid">
+        <article className="portal-card portal-card-wide">
+          <span className="portal-card-icon"><Bike size={17} /></span>
+          <h2>Ride around Lagos</h2>
+          <p>See an approved fare before you request a motorcycle or car ride.</p>
+        </article>
+        <article className="portal-card portal-card-wide">
+          <span className="portal-card-icon"><MapPinned size={17} /></span>
+          <h2>Move a package</h2>
+          <p>Get a route-based delivery estimate and share sender and recipient details.</p>
+        </article>
+        <article className="portal-card portal-card-wide">
+          <span className="portal-card-icon"><Utensils size={17} /></span>
+          <h2>Order from local kitchens</h2>
+          <p>Menus reflect restaurant-published items and prices at the time you order.</p>
+        </article>
+      </div>
+
+      <Section id="rides" title="Request a ride" description="Fare uses active administrator-approved pricing and a Google Routes estimate.">
+        <RideRequestForm />
+      </Section>
+      <Section id="deliveries" title="Send a package" description="Route and fare are estimated by the configured route provider. Delivery is cash-only.">
+        <DeliveryRequestForm />
+      </Section>
+      <Section id="food" title="Restaurant pickup" description="Pickup orders are priced from live menu records. Cash is recorded at completion.">
+        <FoodOrderForm restaurants={restaurantsResult.data ?? []} menuItems={menuResult.data ?? []} />
+      </Section>
+
+      <Section id="history" title="Your recent activity">
+        <div className="record-list">
+          {(rideResult.data ?? []).map((ride) => (
+            <RecordCard key={ride.id}>
+              <div className="record-heading"><strong>{ride.ride_type === "motorcycle" ? "Motorcycle ride" : "Car ride"}</strong><StatusPill status={ride.status} /></div>
+              <p>{ride.pickup_label} → {ride.dropoff_label}</p>
+              <small>{ride.fare_minor ? formatNaira(ride.fare_minor) : "Fare unavailable"} · {formatDate(ride.created_at)}</small>
+            </RecordCard>
+          ))}
+          {(deliveryResult.data ?? []).map((delivery) => (
+            <RecordCard key={delivery.id}>
+              <div className="record-heading"><strong>Package delivery</strong><StatusPill status={delivery.status} /></div>
+              <p>{delivery.pickup_address} → {delivery.dropoff_address}</p>
+              <small>{delivery.fare_minor ? formatNaira(delivery.fare_minor) : "Fare unavailable"} · {formatDate(delivery.created_at)}</small>
+            </RecordCard>
+          ))}
+          {(orderResult.data ?? []).map((order) => (
+            <RecordCard key={order.id}>
+              <div className="record-heading"><strong>{order.restaurants[0]?.name ?? "Restaurant pickup"}</strong><StatusPill status={order.status} /></div>
+              <p>{Array.isArray(order.items) ? order.items.map((item: { name: string; quantity: number }) => `${item.name} × ${item.quantity}`).join(", ") : "Order details"}</p>
+              <small>{formatNaira(order.total_minor)} · {formatDate(order.created_at)}</small>
+              <FoodOrderStatusControl id={order.id} status={order.status} customer />
+            </RecordCard>
+          ))}
+          {!rideResult.data?.length && !deliveryResult.data?.length && !orderResult.data?.length && (
+            <EmptyState>Your ride, delivery and food activity will appear here.</EmptyState>
+          )}
+        </div>
+      </Section>
+      <Section id="partner-application" title="Partner with MOVANA" description="Partner or restaurant access is enabled only after administrator review.">
+        {applicationResult.error ? (
+          <ErrorNotice message="Onboarding status is unavailable. Confirm the Milestone 2 database migration is applied." />
+        ) : (
+          <PartnerApplicationForms
+            applicationStatus={applicationResult.data?.status}
+            applicationKind={applicationResult.data?.kind}
+          />
+        )}
+      </Section>
+    </>
+  );
+}
+
+function PartnerDashboard({ client, userId }: { client: Awaited<ReturnType<typeof createClient>>; userId: string }) {
+  return renderPartnerDashboard(client, userId);
+}
+
+async function renderPartnerDashboard(client: Awaited<ReturnType<typeof createClient>>, userId: string) {
+  const [profileResult, openRidesResult, openDeliveriesResult, ridesResult, deliveriesResult, ledgerResult, payoutResult] = await Promise.all([
+    client.from("partner_profiles").select("vehicle_type, vehicle_registration, verification_status, availability").eq("id", userId).single(),
+    client.from("rides").select("id, ride_type, pickup_label, dropoff_label, fare_minor, pricing_snapshot, created_at").eq("status", "requested").is("partner_id", null).order("created_at").limit(10),
+    client.from("deliveries").select("id, pickup_address, dropoff_address, fare_minor, created_at").eq("status", "requested").is("partner_id", null).order("created_at").limit(10),
+    client.from("rides").select("id, ride_type, status, pickup_label, dropoff_label, fare_minor, final_fare_minor, pricing_snapshot, created_at").eq("partner_id", userId).order("created_at", { ascending: false }).limit(15),
+    client.from("deliveries").select("id, status, pickup_address, dropoff_address, fare_minor, created_at").eq("partner_id", userId).order("created_at", { ascending: false }).limit(15),
+    client.from("ledger_entries").select("id, kind, amount_minor, direction, created_at, ride_id, delivery_id").eq("account_id", userId).order("created_at", { ascending: false }).limit(100),
+    client.from("payout_requests").select("id, amount_minor, status, created_at").eq("partner_id", userId).order("created_at", { ascending: false }).limit(10),
+  ]);
+  const ledger = ledgerResult.data ?? [];
+  const availableEarnings = calculateAvailableEarnings(ledger, payoutResult.data ?? []);
+  const commission = ledger.filter((entry) => entry.kind === "commission")
+    .reduce((sum, entry) => sum + BigInt(entry.amount_minor), BigInt(0));
+  const sectionErrors = [profileResult.error, openRidesResult.error, openDeliveriesResult.error, ridesResult.error, deliveriesResult.error, ledgerResult.error, payoutResult.error].filter(Boolean);
+
+  return (
+    <>
+      {sectionErrors.length > 0 && <ErrorNotice message="Some partner records could not be loaded. Confirm your verification and migration setup, then refresh." />}
+      <div className="metrics-grid">
+        <article className="metric-card"><span>Available recorded balance</span><strong>{formatNaira(availableEarnings)}</strong><small>Ledger balance less pending payout requests</small></article>
+        <article className="metric-card"><span>Commission recorded</span><strong>{formatNaira(commission)}</strong><small>Only completed motorcycle/car rides</small></article>
+        <article className="metric-card"><span>Verification</span><strong className="metric-status">{profileResult.data?.verification_status ?? "unknown"}</strong><small>{profileResult.data?.vehicle_type ?? "Vehicle"} · {profileResult.data?.vehicle_registration ?? "Registration unavailable"}</small></article>
+      </div>
+      <Section id="partner-status" title="Availability">
+        {profileResult.data?.verification_status === "verified" ? (
+          <PartnerAvailability available={profileResult.data.availability} />
+        ) : (
+          <div className="portal-alert"><ShieldCheck size={18} /><div><strong>Verification is required before going online</strong><p>Upload identity and driver licence documents; an administrator must review them. Your availability stays off until verified.</p></div></div>
+        )}
+      </Section>
+      <Section id="incoming" title="Incoming requests" description="Requests are visible only to verified, available partners. Accepting is atomic; the first partner to accept gets the job.">
+        <div className="record-list">
+          {(openRidesResult.data ?? []).map((ride) => (
+            <RecordCard key={ride.id}>
+              <div className="record-heading"><strong>{ride.ride_type === "motorcycle" ? "Motorcycle ride" : "Car ride"}</strong><span>{formatNaira(ride.fare_minor)}</span></div>
+              <p>{ride.pickup_label} → {ride.dropoff_label}</p><small>{formatDate(ride.created_at)}</small>
+              <PartnerCommissionEstimate fareMinor={ride.fare_minor} snapshot={ride.pricing_snapshot} />
+              <OpenRideAccept id={ride.id} />
+            </RecordCard>
+          ))}
+          {(openDeliveriesResult.data ?? []).map((delivery) => (
+            <RecordCard key={delivery.id}>
+              <div className="record-heading"><strong>Package delivery</strong><span>{formatNaira(delivery.fare_minor)}</span></div>
+              <p>{delivery.pickup_address} → {delivery.dropoff_address}</p><small>{formatDate(delivery.created_at)}</small>
+              <OpenDeliveryAccept id={delivery.id} />
+            </RecordCard>
+          ))}
+          {!openRidesResult.data?.length && !openDeliveriesResult.data?.length && <EmptyState>No requests are currently available to your account.</EmptyState>}
+        </div>
+      </Section>
+      <Section id="active-jobs" title="My jobs">
+        <div className="record-list">
+          {(ridesResult.data ?? []).map((ride) => (
+            <RecordCard key={ride.id}>
+              <div className="record-heading"><strong>{ride.ride_type === "motorcycle" ? "Motorcycle ride" : "Car ride"}</strong><StatusPill status={ride.status} /></div>
+              <p>{ride.pickup_label} → {ride.dropoff_label}</p>
+              <small>{formatNaira(ride.final_fare_minor ?? ride.fare_minor)} · {formatDate(ride.created_at)}</small>
+              <PartnerCommissionEstimate fareMinor={ride.final_fare_minor ?? ride.fare_minor} snapshot={ride.pricing_snapshot} />
+              <RideStatusControl id={ride.id} status={ride.status} />
+            </RecordCard>
+          ))}
+          {(deliveriesResult.data ?? []).map((delivery) => (
+            <RecordCard key={delivery.id}>
+              <div className="record-heading"><strong>Package delivery</strong><StatusPill status={delivery.status} /></div>
+              <p>{delivery.pickup_address} → {delivery.dropoff_address}</p>
+              <small>{formatNaira(delivery.fare_minor)} · {formatDate(delivery.created_at)}</small>
+              <DeliveryStatusControl id={delivery.id} status={delivery.status} />
+            </RecordCard>
+          ))}
+          {!ridesResult.data?.length && !deliveriesResult.data?.length && <EmptyState>Jobs accepted by you will appear here.</EmptyState>}
+        </div>
+      </Section>
+      <Section id="earnings" title="Earnings and payouts" description="Only reconciled cash completions and approved payouts affect the ledger.">
+        <div className="earnings-grid">
+          <PayoutRequestForm />
+          <div className="record-list">
+            {(payoutResult.data ?? []).map((payout) => (
+              <RecordCard key={payout.id}>
+                <div className="record-heading"><strong>{formatNaira(payout.amount_minor)}</strong><StatusPill status={payout.status} /></div>
+                <small>{formatDate(payout.created_at)}</small>
+              </RecordCard>
+            ))}
+            {!payoutResult.data?.length && <EmptyState>No payout requests yet.</EmptyState>}
+          </div>
+        </div>
+        <p className="muted-small">Payout requests are reviewed by MOVANA. Payment-provider fees and transfer automation are not configured; no withdrawal is represented as free.</p>
+      </Section>
+    </>
+  );
+}
+
+function RestaurantDashboard({ client, userId }: { client: Awaited<ReturnType<typeof createClient>>; userId: string }) {
+  return renderRestaurantDashboard(client, userId);
+}
+
+async function renderRestaurantDashboard(client: Awaited<ReturnType<typeof createClient>>, userId: string) {
+  const { data: restaurant, error: restaurantError } = await client.from("restaurants")
+    .select("id, name, description, address, is_active").eq("owner_id", userId).maybeSingle();
+  if (restaurantError || !restaurant) {
+    return <ErrorNotice message="Restaurant profile is not available. Apply for restaurant onboarding or contact an administrator." />;
+  }
+  const [menuResult, ordersResult, ledgerResult] = await Promise.all([
+    client.from("menu_items").select("id, name, description, price_minor, available").eq("restaurant_id", restaurant.id).order("name"),
+    client.from("food_orders").select("id, status, items, total_minor, created_at, cancellation_reason").eq("restaurant_id", restaurant.id).order("created_at", { ascending: false }).limit(30),
+    client.from("ledger_entries").select("id, kind, amount_minor, direction, provider_reference, food_order_id, created_at").eq("account_id", userId).order("created_at", { ascending: false }).limit(50),
+  ]);
+
+  return (
+    <>
+      {menuResult.error || ordersResult.error || ledgerResult.error ? <ErrorNotice message="Some restaurant data could not be loaded. Confirm the Milestone 2 migration is applied." /> : null}
+      <div className="portal-alert"><Utensils size={18} /><div><strong>{restaurant.is_active ? "Restaurant is active" : "Awaiting activation"}</strong><p>{restaurant.is_active ? "Customers can browse available items and place cash pickup orders." : "An administrator must activate your restaurant before customers can place orders."}</p></div></div>
+      <Section id="restaurant-profile" title="Restaurant profile">
+        <RestaurantProfileForm name={restaurant.name} address={restaurant.address} description={restaurant.description} />
+      </Section>
+      <Section id="menu" title="Menu management" description="Prices are set in NGN and are copied into each order at checkout.">
+        <div className="restaurant-grid">
+          <MenuItemForm />
+          <div className="record-list">
+            {(menuResult.data ?? []).map((item) => (
+              <RecordCard key={item.id}>
+                <div className="record-heading"><strong>{item.name}</strong><span>{formatNaira(item.price_minor)}</span></div>
+                <p>{item.description}</p><StatusPill status={item.available ? "available" : "unavailable"} />
+                <MenuAvailabilityControl id={item.id} available={item.available} />
+              </RecordCard>
+            ))}
+            {!menuResult.data?.length && <EmptyState>Add menu items to begin building your menu.</EmptyState>}
+          </div>
+        </div>
+      </Section>
+      <Section id="orders" title="Incoming orders" description="Only cash pickup orders are enabled in this milestone.">
+        <div className="record-list">
+          {(ordersResult.data ?? []).map((order) => (
+            <RecordCard key={order.id}>
+              <div className="record-heading"><strong>Pickup order · {formatNaira(order.total_minor)}</strong><StatusPill status={order.status} /></div>
+              <p>{Array.isArray(order.items) ? order.items.map((item: { name: string; quantity: number; line_total_minor: string }) => `${item.name} × ${item.quantity} (${formatNaira(item.line_total_minor)})`).join(", ") : "Order items"}</p>
+              {order.cancellation_reason && <small>Cancellation: {order.cancellation_reason}</small>}
+              <small>{formatDate(order.created_at)}</small>
+              <FoodOrderStatusControl id={order.id} status={order.status} />
+            </RecordCard>
+          ))}
+          {!ordersResult.data?.length && <EmptyState>New pickup orders will appear here.</EmptyState>}
+        </div>
+      </Section>
+      <Section id="settlements" title="Cash settlement records" description="These are ledger records from pickup-order completion, not bank settlement or provider payouts.">
+        <div className="record-list">
+          {(ledgerResult.data ?? []).map((entry) => (
+            <RecordCard key={entry.id}>
+              <div className="record-heading"><strong>{entry.kind.replaceAll("_", " ")}</strong><span>{entry.direction === "debit" ? "−" : "+"}{formatNaira(entry.amount_minor)}</span></div>
+              <small>{formatDate(entry.created_at)} · Order {entry.food_order_id ?? "unlinked"} {entry.provider_reference ? `· ${entry.provider_reference}` : ""}</small>
+            </RecordCard>
+          ))}
+          {!ledgerResult.data?.length && <EmptyState>Completed cash pickup ledger records will appear here.</EmptyState>}
+        </div>
+      </Section>
+    </>
+  );
+}
+
+function AdminDashboard({ client }: { client: Awaited<ReturnType<typeof createClient>> }) {
+  return renderAdminDashboard(client);
+}
+
+async function renderAdminDashboard(client: Awaited<ReturnType<typeof createClient>>) {
+  const [applicationsResult, pricingResult, commissionResult, ridesResult, deliveriesResult, ordersResult, payoutsResult, restaurantsResult] = await Promise.all([
+    client.from("partner_applications").select("id, applicant_id, kind, status, vehicle_type, vehicle_registration, restaurant_name, restaurant_address, created_at").eq("status", "pending").order("created_at"),
+    client.from("service_pricing").select("service_code, base_fare_minor, minimum_fare_minor, per_kilometre_minor, per_minute_minor, active").order("service_code"),
+    client.from("commission_rules").select("ride_type, rate_basis_points").order("ride_type"),
+    client.from("rides").select("id, ride_type, status, pickup_label, dropoff_label, fare_minor, customer_id, partner_id, created_at").order("created_at", { ascending: false }).limit(50),
+    client.from("deliveries").select("id, status, pickup_address, dropoff_address, fare_minor, customer_id, partner_id, created_at").order("created_at", { ascending: false }).limit(50),
+    client.from("food_orders").select("id, status, total_minor, customer_id, restaurant_id, created_at").order("created_at", { ascending: false }).limit(50),
+    client.from("payout_requests").select("id, partner_id, amount_minor, status, created_at").order("created_at", { ascending: false }).limit(50),
+    client.from("restaurants").select("id, name, owner_id, is_active, address").order("name"),
+  ]);
+  const applications = applicationsResult.data ?? [];
+  const documentResult = applications.length
+    ? await client.from("partner_documents").select("partner_id, document_type, storage_path, review_status").in("partner_id", applications.map((application) => application.applicant_id))
+    : { data: [], error: null };
+  const fetchErrors = [applicationsResult.error, pricingResult.error, commissionResult.error, ridesResult.error, deliveriesResult.error, ordersResult.error, payoutsResult.error, restaurantsResult.error, documentResult.error].filter(Boolean);
+
+  return (
+    <>
+      {fetchErrors.length > 0 && <ErrorNotice message="Some administrator records could not be loaded. Confirm that both database migrations are applied." />}
+      <div className="metrics-grid">
+        <article className="metric-card"><span>Pending applications</span><strong>{applications.length}</strong><small>Driver and restaurant reviews</small></article>
+        <article className="metric-card"><span>Ride requests</span><strong>{ridesResult.data?.length ?? "—"}</strong><small>Recent operational records</small></article>
+        <article className="metric-card"><span>Payout requests</span><strong>{payoutsResult.data?.filter((payout) => payout.status === "requested").length ?? "—"}</strong><small>Awaiting first review</small></article>
+      </div>
+      <Section id="applications" title="Onboarding review">
+        <div className="record-list">
+          {applications.map((application) => {
+            const docs = (documentResult.data ?? []).filter((doc) => doc.partner_id === application.applicant_id);
+            return (
+              <RecordCard key={application.id}>
+                <div className="record-heading"><strong>{application.kind === "partner" ? "Driver partner" : application.restaurant_name}</strong><StatusPill status={application.status} /></div>
+                <p>{application.kind === "partner"
+                  ? `${application.vehicle_type} · ${application.vehicle_registration}`
+                  : application.restaurant_address}</p>
+                <small>Applicant ID {application.applicant_id} · {formatDate(application.created_at)}</small>
+                {docs.map((doc) => <VerificationDocumentLink key={doc.storage_path} path={doc.storage_path} type={doc.document_type} />)}
+                {application.kind === "partner" && !hasRequiredPartnerDocuments(docs.map((doc) => doc.document_type)) && (
+                  <small className="form-error">Identity and licence documents are both required before approval.</small>
+                )}
+                <ApplicationReviewControl id={application.id} />
+              </RecordCard>
+            );
+          })}
+          {!applications.length && <EmptyState>There are no pending applications.</EmptyState>}
+        </div>
+      </Section>
+      <Section id="pricing" title="Approved pricing and commissions" description="No default fares are invented. Activate a service only after approving its Lagos price schedule.">
+        <div className="pricing-grid">
+          {(["ride_motorcycle", "ride_car", "delivery"] as const).map((serviceCode) => {
+            const pricing = pricingResult.data?.find((item) => item.service_code === serviceCode);
+            const toNaira = (value: string | number | undefined) => value === undefined ? "" : (Number(value) / 100).toFixed(2);
+            return (
+              <div className="pricing-card" key={serviceCode}>
+                <div className="record-heading"><strong>{serviceCode.replaceAll("_", " ")}</strong><StatusPill status={pricing?.active ? "active" : "inactive"} /></div>
+                <ServicePricingForm serviceCode={serviceCode} values={pricing ? {
+                  baseFare: toNaira(pricing.base_fare_minor),
+                  minimumFare: toNaira(pricing.minimum_fare_minor),
+                  perKilometre: toNaira(pricing.per_kilometre_minor),
+                  perMinute: toNaira(pricing.per_minute_minor),
+                  active: pricing.active,
+                } : undefined} />
+              </div>
+            );
+          })}
+        </div>
+        <div className="commission-grid">
+          {(["motorcycle", "car"] as const).map((rideType) => {
+            const rule = commissionResult.data?.find((item) => item.ride_type === rideType);
+            return rule ? <CommissionRuleForm key={rideType} rideType={rideType} rateBasisPoints={rule.rate_basis_points} /> : null;
+          })}
+        </div>
+      </Section>
+      <Section id="operations" title="Platform operations">
+        <h3 className="subsection-title">Restaurants</h3>
+        <div className="record-list">
+          {(restaurantsResult.data ?? []).map((restaurant) => (
+            <RecordCard key={restaurant.id}>
+              <div className="record-heading"><strong>{restaurant.name}</strong><StatusPill status={restaurant.is_active ? "active" : "inactive"} /></div>
+              <p>{restaurant.address}</p><small>Owner {restaurant.owner_id}</small>
+              <RestaurantActivationControl id={restaurant.id} active={restaurant.is_active} />
+            </RecordCard>
+          ))}
+          {!restaurantsResult.data?.length && <EmptyState>No restaurant profiles yet.</EmptyState>}
+        </div>
+        <h3 className="subsection-title">Recent rides and deliveries</h3>
+        <div className="record-list">
+          {(ridesResult.data ?? []).map((ride) => (
+            <RecordCard key={ride.id}>
+              <div className="record-heading"><strong>{ride.ride_type} ride · {formatNaira(ride.fare_minor)}</strong><StatusPill status={ride.status} /></div>
+              <p>{ride.pickup_label} → {ride.dropoff_label}</p><small>{formatDate(ride.created_at)} · Customer {ride.customer_id} · Partner {ride.partner_id ?? "unassigned"}</small>
+            </RecordCard>
+          ))}
+          {(deliveriesResult.data ?? []).map((delivery) => (
+            <RecordCard key={delivery.id}>
+              <div className="record-heading"><strong>Package delivery · {formatNaira(delivery.fare_minor)}</strong><StatusPill status={delivery.status} /></div>
+              <p>{delivery.pickup_address} → {delivery.dropoff_address}</p><small>{formatDate(delivery.created_at)} · Customer {delivery.customer_id} · Partner {delivery.partner_id ?? "unassigned"}</small>
+            </RecordCard>
+          ))}
+          {!ridesResult.data?.length && !deliveriesResult.data?.length && <EmptyState>No ride or delivery requests yet.</EmptyState>}
+        </div>
+        <h3 className="subsection-title">Recent food orders</h3>
+        <div className="record-list">
+          {(ordersResult.data ?? []).map((order) => (
+            <RecordCard key={order.id}>
+              <div className="record-heading"><strong>Pickup order · {formatNaira(order.total_minor)}</strong><StatusPill status={order.status} /></div>
+              <small>{formatDate(order.created_at)} · Customer {order.customer_id}</small>
+              <FoodOrderStatusControl id={order.id} status={order.status} />
+            </RecordCard>
+          ))}
+          {!ordersResult.data?.length && <EmptyState>No food orders yet.</EmptyState>}
+        </div>
+      </Section>
+      <Section id="payouts" title="Payout review" description="Mark payouts paid only after the transfer is verified outside MOVANA. No payment-provider transfer is configured.">
+        <div className="record-list">
+          {(payoutsResult.data ?? []).map((payout) => (
+            <RecordCard key={payout.id}>
+              <div className="record-heading"><strong>{formatNaira(payout.amount_minor)}</strong><StatusPill status={payout.status} /></div>
+              <small>Partner {payout.partner_id} · {formatDate(payout.created_at)}</small>
+              <PayoutReviewControl id={payout.id} status={payout.status} />
+            </RecordCard>
+          ))}
+          {!payoutsResult.data?.length && <EmptyState>No payout requests yet.</EmptyState>}
+        </div>
+      </Section>
+    </>
   );
 }
 
@@ -59,88 +592,53 @@ export default async function DashboardPage() {
   await cookies();
   if (!isSupabaseConfigured()) return <SetupMessage />;
 
-  const supabase = await createClient();
-  const { data: { user }, error: userError } = await supabase.auth.getUser();
+  const client = await createClient();
+  const { data: { user }, error: userError } = await client.auth.getUser();
   if (userError || !user) redirect("/login");
-
-  const { data: profile, error: profileError } = await supabase
+  const { data: profile, error: profileError } = await client
     .from("profiles")
     .select("full_name, role")
     .eq("id", user.id)
     .single();
 
   if (profileError || !profile) {
-    return (
-      <main className="portal-page">
-        <header className="portal-header"><Link className="brand" href="/"><span className="brand-mark">M</span><span>MOVANA</span></Link></header>
-        <section className="portal-main"><div className="portal-error" role="alert">We couldn’t load your account profile. Please refresh or contact MOVANA support.</div></section>
-      </main>
-    );
+    return <main className="portal-page"><section className="portal-main"><ErrorNotice message="We couldn’t load your account profile. Please refresh or contact MOVANA support." /></section></main>;
   }
 
   const roleValue: unknown = profile.role;
   if (typeof roleValue !== "string" || !isAccountRole(roleValue)) {
-    return (
-      <main className="portal-page">
-        <header className="portal-header"><Link className="brand" href="/"><span className="brand-mark">M</span><span>MOVANA</span></Link></header>
-        <section className="portal-main"><div className="portal-error" role="alert">This account does not have a supported MOVANA role. Contact support for help.</div></section>
-      </main>
-    );
+    return <main className="portal-page"><section className="portal-main"><ErrorNotice message="This account does not have a supported MOVANA role. Contact support for help." /></section></main>;
   }
-
   const role = roleValue;
   const content = roleContent[role];
-
-  const cardItems =
-    role === "admin"
-      ? [
-          { icon: ShieldCheck, title: "Governed access", text: "Administrator access is assigned only through a trusted database operation." },
-          { icon: ClipboardList, title: "Operational records", text: "Monitoring and audit tools will use role-scoped, auditable access." },
-          { icon: CircleHelp, title: "Support", text: "Support and dispute tooling will be delivered with the operations milestone." },
-        ]
-      : role === "partner"
-        ? [
-            { icon: Bike, title: "Partner verification", text: "Identity and vehicle document review will be available in the partner onboarding milestone." },
-            { icon: MapPinned, title: "Service availability", text: "Job matching is not active until dispatch and maps integrations are configured." },
-            { icon: ClipboardList, title: "Earnings records", text: "No earnings are shown until eligible trips and reconciled ledger entries exist." },
-          ]
-        : role === "restaurant"
-          ? [
-              { icon: Utensils, title: "Restaurant onboarding", text: "Business verification and outlet setup will be available in the restaurant milestone." },
-              { icon: ClipboardList, title: "Menu and orders", text: "Menu publishing and incoming order management are not active yet." },
-              { icon: CircleHelp, title: "Settlement records", text: "Settlement history will appear only after reconciled orders are processed." },
-            ]
-          : [
-              { icon: Bike, title: "Rides around Lagos", text: "Motorcycle and car ride booking will be enabled when approved fares and maps services are configured." },
-              { icon: MapPinned, title: "Send a package", text: "Delivery booking will follow the verified pickup, route and payment flow." },
-              { icon: Utensils, title: "Discover local food", text: "Restaurant menus and ordering will be available as verified restaurant partners join." },
-            ];
 
   return (
     <main className="portal-page">
       <header className="portal-header">
         <Link className="brand" href="/"><span className="brand-mark">M</span><span>MOVANA</span></Link>
-        <div>
+        <nav className="dashboard-nav" aria-label={`${content.label} navigation`}>
+          {navItems[role].map((item) => <a href={item.href} key={item.href}>{item.label}</a>)}
+        </nav>
+        <div className="portal-account-actions">
           <span className="portal-user">{profile.full_name || user.email}</span>
           <form action={signOut}><button className="portal-signout" type="submit">Sign out</button></form>
         </div>
       </header>
-      <section className="portal-main">
+      <section className="portal-main dashboard-main">
         <div className="eyebrow">{content.label}</div>
         <h1>{content.title}</h1>
         <p className="portal-lede">{content.description}</p>
-        <div className="portal-alert"><ShieldCheck size={18} /><div><strong>Your account is protected</strong><p>Access to account data is limited by your MOVANA role and enforced by PostgreSQL row-level security.</p></div></div>
-        <div className="portal-grid">
-          {cardItems.map(({ icon: Icon, title, text }) => (
-            <article className="portal-card" key={title}>
-              <span className="portal-card-icon"><Icon size={17} /></span>
-              <h2>{title}</h2>
-              <p>{text}</p>
-            </article>
-          ))}
-        </div>
-        <Link className="service-link" href="/">Return to MOVANA home <ArrowRight size={14} /></Link>
+        <div className="portal-alert"><ShieldCheck size={18} /><div><strong>Secure role-scoped account</strong><p>Your account and financial records are protected by role checks and PostgreSQL row-level security. Cash-only flows are enabled; online payments and live GPS are not configured.</p></div></div>
+        {role === "customer" && <CustomerDashboard client={client} userId={user.id} />}
+        {role === "partner" && <PartnerDashboard client={client} userId={user.id} />}
+        {role === "restaurant" && <RestaurantDashboard client={client} userId={user.id} />}
+        {role === "admin" && <AdminDashboard client={client} />}
+        <Link className="service-link dashboard-home-link" href="/">Return to MOVANA home <ArrowRight size={14} /></Link>
       </section>
+      <footer className="dashboard-footer">
+        <span><CircleHelp size={15} /> Support features are not configured in this milestone.</span>
+        <span>Africa/Lagos · NGN · Testihub Concepts</span>
+      </footer>
     </main>
   );
 }

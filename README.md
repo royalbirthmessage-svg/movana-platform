@@ -1,33 +1,46 @@
 # MOVANA
 
-MOVANA is a mobility, delivery and local-commerce platform by Testihub Concepts, beginning in Lagos, Nigeria. This repository currently contains **Milestone 1: application foundation, account access and database security baseline**. It is an MVP foundation, not a production-ready operating platform.
+MOVANA is a mobility, delivery and local-commerce platform by Testihub Concepts, starting in Lagos, Nigeria. This repository contains **Milestone 1 foundation** and **Milestone 2 customer, partner and operations workflows**. It is a functioning MVP foundation, not a production-ready transportation or payments service.
 
 ## Architecture
 
-- **Web/PWA foundation:** Next.js 16 App Router, React 19, TypeScript, responsive mobile-first UI and installable web manifest.
-- **Backend:** Supabase Auth and PostgreSQL. Server-side actions use the public anon key with the signed-in user session; no service-role key is used or exposed.
-- **Authorization:** Authenticated account roles are stored in PostgreSQL, assigned as `customer` at registration, and checked in the server-rendered dashboard. Row Level Security (RLS) scopes profile, partner, restaurant, ride, delivery, order, ledger and payout records. Database triggers prevent self-service role escalation, partner verification, restaurant activation and document review changes.
-- **Financial foundation:** Amounts are stored as integer minor units (kobo) with `NGN`; timestamps are stored as `timestamptz` and should be presented in `Africa/Lagos`. Ledger rows are immutable and idempotency/reference fields are unique. Default ride commission rules are 8% for motorcycles and 10% for cars; administrators can configure rates. No fare amounts are seeded or advertised until approved Lagos pricing is configured.
-- **Runtime and package manager:** Node.js 22.6+ and npm for the complete app and test toolchain (Next.js itself supports Node 20.9+). Exact top-level framework versions are recorded in `package.json` and `package-lock.json`; use `npm ci` for reproducible installs.
+- **Web/PWA:** Next.js 16 App Router, React 19, TypeScript, responsive navy/gold/white UI and installable web manifest.
+- **Backend:** Supabase Auth and PostgreSQL. Normal account reads and workflows use the signed-in user session and RLS. A narrowly used server-only Supabase service-role client writes short-lived route quotes; its key is never exposed to client code.
+- **Authorization:** New accounts are customers. Customer applications are reviewed before administrator approval assigns partner or restaurant roles. Database functions enforce ownership and legal state transitions; RLS scopes profiles, customer history, partner jobs/earnings, restaurant operations and administrator views.
+- **Financial records:** Monetary amounts are integer kobo in `NGN`; presentation uses `Africa/Lagos`. Ride fares and pricing inputs are snapshotted. Default motorcycle/car commissions are 8%/10%, configurable by an administrator and locked into each ride quote. Cash completions append immutable payment/commission ledger entries with unique idempotency keys. Payout requests reserve available recorded earnings and add a debit only when manually marked paid.
+- **Package manager/runtime:** npm lockfile; Node.js 22.6+ recommended for the application and test runner.
 
-The current home page is public. Supabase-backed sign-up/sign-in and the `/dashboard` role gate become active when a Supabase project is configured. `/api/health` reports which external adapters remain unconfigured; it does not claim that unavailable services are operating.
+## Implemented in Milestone 2
+
+- **Customers:** Request motorcycle/car ride quotes, place package delivery requests with sender/recipient details, browse active restaurant menus and place pickup-only cash food orders. Customer history shows order and job statuses.
+- **Drivers/riders:** Apply with vehicle details and private identity/licence document upload; availability is disabled until admin verification. Verified available partners can atomically accept matching ride requests or deliveries, advance the job lifecycle, and inspect recorded earnings/commission and request a payout.
+- **Restaurants:** Apply for approval, manage their profile and menu availability/prices, accept or cancel new orders, prepare orders, mark them ready, and record cash pickup completion.
+- **Administrators:** Review applications and private KYC documents, configure/audit active fare schedules and 8%/10% commission defaults, activate restaurants, monitor recent jobs/orders and advance payout requests.
+- **Pricing and routes:** Fares are calculated server-side from active approved base/minimum/per-kilometre/per-minute prices and a Google Routes distance/duration estimate. Quotes expire after five minutes and can be consumed once. No prices are seeded or invented.
+- **Operational guardrails:** User-scoped quote rate limiting, database ownership checks, private verification-document storage, legal status transitions and immutable financial entries.
+
+Food orders are pickup-only. Online payment is disabled. Cash ledger entries represent a partner/restaurant completion attestation; they are not independently verified cash receipts. Live GPS, route geocoding UI, dispatch notifications, automated payouts, email/SMS/push, refunds and dispute handling are not implemented in this milestone.
 
 ## Local setup
 
-1. Install Node.js 20.9 or newer, then run `npm ci`.
-2. Create a Supabase project. Copy `.env.example` to `.env.local` and set:
-   - `NEXT_PUBLIC_SUPABASE_URL`: the project URL.
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`: the project’s public anon/publishable key (never a service-role key).
-   - `NEXT_PUBLIC_APP_URL`: the canonical app origin, such as `http://localhost:3000`.
-3. Apply `supabase/migrations/202612270001_foundation.sql` using the Supabase SQL Editor or the Supabase CLI migration workflow. Optionally run `supabase/seed.sql`; it inserts only missing default commission rules and creates no fake users, fares or transactions.
-4. In Supabase Auth, set the local Site URL and allow the redirect URL `http://localhost:3000/auth/callback`. Configure email delivery and confirmation settings for the environment.
-5. Run `npm run dev` and open `http://localhost:3000`.
+1. Install Node.js 22.6+ and run `npm ci`.
+2. Create a Supabase project and copy `.env.example` to `.env.local`. Configure:
+   - `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` with the project URL and public anon/publishable key.
+   - `SUPABASE_SERVICE_ROLE_KEY` with the server-only service-role key. It is used only by the quote persistence module. Never add the `NEXT_PUBLIC_` prefix or expose this key to the browser.
+   - `NEXT_PUBLIC_APP_URL` with the local or deployed canonical origin.
+   - `GOOGLE_MAPS_API_KEY` with a server-only key allowed to use Google Routes API. Enable the Routes API and the requested `DRIVE` and `TWO_WHEELER` modes for the project.
+3. Apply **both** migrations, in timestamp order, using the Supabase SQL Editor or CLI:
+   - `supabase/migrations/202612270001_foundation.sql`
+   - `supabase/migrations/202612280001_milestone_2_workflows.sql`
+   Optionally run `supabase/seed.sql`; it inserts only missing 8% motorcycle/10% car commission rules. It does not create demonstration customers, fares, menu items or transactions.
+4. In Supabase Auth, set the Site URL and exact callback allowlist (for local development, `http://localhost:3000/auth/callback`). Configure email delivery and confirmation.
+5. Start with `npm run dev`, then open `http://localhost:3000`.
 
-Do not commit `.env.local`. `.env.example` contains names and safe placeholders only. The service-role key, payment credentials and provider secrets must remain server-only; the current milestone does not need a service-role key.
+Without `GOOGLE_MAPS_API_KEY`, ride and package route quoting is disabled with an explicit error. Without `SUPABASE_SERVICE_ROLE_KEY`, server-issued quotes cannot be persisted and booking remains unavailable. Without active administrator-approved pricing, that service cannot be quoted. These integrations have not been exercised against live credentials in this environment.
 
 ### Administrator bootstrap
 
-New users are always created as customers; signup metadata cannot assign a privileged role. To grant the first administrator, register their account, verify the email, then use a trusted Supabase SQL Editor session to promote that exact profile:
+Register and verify the first admin account, then promote that exact account from a trusted, access-controlled Supabase SQL Editor session:
 
 ```sql
 update public.profiles
@@ -35,59 +48,58 @@ set role = 'admin'
 where email = 'verified-admin@example.com';
 ```
 
-Restrict access to the SQL Editor and perform this as an audited operator. Do not expose role assignment in public signup forms.
+Do not expose role selection through public signup. Audit and restrict access to the SQL Editor.
 
-## Database and security
+## API and workflow behavior
 
-The migration creates account roles, partner and restaurant profiles, menus, rides, deliveries, food orders, configurable service pricing and commissions, immutable ledger entries, payout requests, audit records, and partner document metadata. Service pricing has **no fabricated seed values**. An authorized operator must enter approved rates before estimates or bookings can be offered.
-
-Identity documents use a private `verification-documents` Storage bucket, size and MIME-type limits, owner-scoped uploads, and administrator-only object reads. Do not store document contents in public buckets or log sensitive document data.
-
-The public client key is safe to use only with the included RLS policies. Never disable RLS to make a query work. Privileged workflows (booking, payment reconciliation, refunds, admin actions) must be implemented as server-side operations with authorization checks and audit/ledger writes. Payment callbacks must verify signatures and use idempotency before changing financial state.
-
-## API and integration status
-
-| Surface | Current behavior |
+| Surface | Behavior |
 | --- | --- |
-| `GET /api/health` | Reports Supabase configuration and explicitly reports payments, maps and notifications as not configured. Returns HTTP 503 until Supabase is configured. |
-| `/login` | Server-validated Supabase email/password signup and signin; signup creates only customer accounts. Email confirmation returns through `/auth/callback`. |
-| `/dashboard` | Server verifies the authenticated user, fetches their RLS-protected profile, and renders the role-specific foundation view. |
-| Rides, delivery, food ordering, payment, live maps, notifications | Not implemented or represented as active in this milestone. |
+| `/login`, `/auth/callback` | Supabase email/password signup/signin and email-confirmation callback. Signup role is always customer. |
+| `/dashboard` | Server verifies the current user and renders customer, partner, restaurant or admin pages from their protected profile. |
+| Customer route quote | Server rate-limits, reads an active price and commission, calls Google Routes server-side, calculates and stores a five-minute one-use quote. |
+| Ride/delivery booking | Authenticated PostgreSQL functions consume the owned quote once and persist a cash request with the fare snapshot. |
+| Food checkout | A database function re-reads current active menu prices, validates item availability/quantities, snapshots the basket, and creates a cash pickup order atomically. |
+| Partner lifecycle | Verified partners only; conditional updates make request acceptance single-winner. Assigned partners alone may advance rides/deliveries. Completion and ledger entries occur in one database transaction. |
+| `GET /api/health` | Reports Supabase, quote-storage and Maps configuration. Returns 503 while core quote dependencies are missing. Payments and notification providers remain explicitly unconfigured. |
 
-Paystack is the planned Nigeria payment adapter. Before enabling it, add server-only Paystack keys, verify webhook signatures, implement replay-safe event persistence, and reconcile cash and online events to the ledger. Map, email, SMS and push adapters likewise require provider credentials and end-to-end tests. No card data is stored by MOVANA.
+Food cancellation is allowed before preparation starts and requires a reason. Pickup cash is recorded when the restaurant completes the order. Ride commission is computed from the rate stored in its quote; later rate changes do not rewrite past quotes or ledger entries. For cash rides, the partner’s ledger records gross cash, commission debit and the resulting net balance. Payout status `paid` must only be set after an operator independently confirms the transfer.
 
-## Quality checks
+## Database and security notes
+
+The initial migration supplies profiles, partner/restaurant/menu records, pricing, jobs, orders, KYC metadata, commissions, immutable ledger and payouts. Milestone 2 adds applications, private one-use route quotes, rate-limit windows, atomic booking/order/job/payout functions and operation audit events.
+
+All exposed data tables use RLS. Sensitive lifecycle writes go through authenticated Postgres functions that check `auth.uid()`, role, ownership, current status and payment method. The application does not accept online-payment requests. KYC objects remain in a private bucket with file type/size limits, owner-scoped upload/read, and short-lived signed links available only to administrators. The service-role credential is used server-side only; do not use it for normal user data reads.
+
+The current cash ledger is an auditable operational record, not bank settlement reconciliation. Payout transfers are manual. Do not report fees as free: withdrawal provider costs and automated payout integrations are not configured.
+
+## Testing and quality checks
 
 ```bash
-npm run test       # commission calculation unit tests
-npm run typecheck  # Next route type generation and TypeScript check
+npm run test       # commission, fare/rounding, route adapter, cart, lifecycle, KYC and earnings tests
+npm run typecheck  # Next route generation and TypeScript
 npm run lint       # ESLint
-npm run build      # production build
+npm run build      # optimized production build
 ```
 
-The current automated tests cover commission defaults, minor-unit rounding, amount conservation and invalid inputs. Supabase integration/RLS tests, payment/webhook tests, booking flow tests and Playwright end-to-end tests are outstanding; external-service behavior has not been tested without credentials.
+Unit tests cover 8%/10% commission math, fare minimum/rounding, Google Routes request/response and fail-closed behavior, cart validation, allowed workflow transitions, KYC document requirements, and payout-reserved earnings. No Supabase project or Google/Paystack credentials were available here, so database/RLS integration tests and live provider/e2e flows could not be run. No fake provider response is used at runtime.
 
-## Deployment
+## Deployment and outstanding requirements
 
-Deploy the Next.js application to a Node-compatible host and connect it to a managed Supabase project. Apply reviewed migrations before directing traffic. Set the production Supabase URL/public key and canonical `NEXT_PUBLIC_APP_URL` in the deployment’s environment; configure exact Auth callback allowlists, email delivery, TLS, backups, monitoring and log retention. Keep provider secrets in the host’s server-side secret store, never in client bundles or repository files.
+Deploy on a Node-compatible host and managed Supabase project. Apply reviewed migrations, set exact auth callback allowlists, store all secrets in server-side deployment secrets, configure TLS/backups/log retention/monitoring, and verify RLS with separate customer/partner/restaurant/admin test identities before opening access.
 
-Before production, configure reviewed Lagos pricing, run RLS and cross-account access tests against a non-production Supabase project, perform a security review, complete data-protection and operational policies, and validate all payment/refund/payout reconciliation paths. Add shared-store rate limiting before exposing high-risk APIs.
+Before a public Lagos launch, complete or configure:
+
+- Google Routes billing/API permissions, `TWO_WHEELER` availability for the chosen region, service-area boundaries, accurate address workflows and field testing.
+- Administrator approval of real fare schedules, taxes/fees policy, restaurant terms and cancellation/support policies.
+- Supabase integration tests for RLS isolation, security-definer functions, application review, quote reuse/expiry, concurrent job acceptance, order state and ledger idempotency.
+- Paystack test credentials, signed webhook verification, duplicate-event protection and payment/refund reconciliation before enabling online methods.
+- Reconciled cash reporting and verified partner identity/vehicle documents, administrator audit process, data-retention/privacy and operational reviews.
+- Payout provider configuration and fee disclosure before any withdrawal is called free or automated.
+- Live tracking/Realtime, notification adapters, support/dispute workflows, durable observability, and end-to-end booking/partner-acceptance tests.
 
 ## Milestones
 
-1. **Foundation (current):** responsive brand shell, Supabase account signup/signin, server-side role dashboard, initial PostgreSQL schema/RLS and financial data constraints.
-2. **Next:** validated onboarding and profile management, verified driver/restaurant operations, configurable fares and a real estimate/request flow.
-3. **Then:** assignment/tracking, deliveries and food orders, provider adapters and audited payment/ledger workflows.
-4. **Before launch:** dispute/admin operations, notifications, integration and end-to-end test suites, deployment hardening and operational controls.
-
-### Outstanding production requirements
-
-- Supabase project configuration, reviewed migration application and live auth/email-confirmation testing.
-- Approved service fares, pricing administration and verified distance/time provider.
-- Partner KYC review workflow and secure document access tests.
-- Customer booking, driver assignment, trip status and location tracking.
-- Delivery, restaurant onboarding, menu/order/settlement operations and cancellation rules.
-- Paystack checkout/webhook verification, duplicate-event tests, refunds, cash reconciliation, commissions and payout processing.
-- Email/SMS/push provider adapters, durable shared rate limiting, audit instrumentation and monitoring.
-- Cross-role RLS integration tests, API integration tests, booking/partner-acceptance E2E tests and CI/deployment workflow.
-- Production security, privacy, compliance, support, incident-response and financial reconciliation reviews.
+1. **Foundation — complete:** branded app/PWA, Supabase auth, roles, initial schema and RLS baseline.
+2. **Customer and partner workflows — implemented, awaiting configured-service validation:** ride/delivery quotes and requests, cash pickup ordering, partner/restaurant onboarding and dashboards, admin review/pricing, ledger-based commissions and payout requests.
+3. **Next:** real provider-backed online payments, delivery dispatch and live tracking, food delivery assignment, notifications and support/disputes.
+4. **Launch readiness:** live Supabase/provider integration tests, E2E coverage, compliance/security review, monitored deployment and operational reconciliation.
