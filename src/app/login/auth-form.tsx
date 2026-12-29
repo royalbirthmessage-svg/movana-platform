@@ -73,8 +73,8 @@ export function AuthForm({
             name="password"
             type="password"
             autoComplete={isSignup ? "new-password" : "current-password"}
-            placeholder={isSignup ? "At least 8 characters" : "Your password"}
-            minLength={8}
+            placeholder={isSignup ? "At least 12 characters" : "Your password"}
+            minLength={12}
             maxLength={128}
             required
           />
@@ -96,6 +96,7 @@ export function AuthForm({
           {isSignup ? "Sign in" : "Create an account"}
         </Link>
       </p>
+      {!isSignup && <p className="auth-switch"><Link href="/login/recover">Forgot password?</Link></p>}
     </div>
   );
 }

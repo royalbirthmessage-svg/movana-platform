@@ -9,7 +9,7 @@ export type AuthFormState = { error?: string } | undefined;
 
 const credentialsSchema = z.object({
   email: z.email().trim().max(254),
-  password: z.string().min(8).max(128),
+  password: z.string().min(12).max(128),
 });
 
 const signupSchema = credentialsSchema.extend({
@@ -24,7 +24,7 @@ export async function signIn(
     email: formData.get("email"),
     password: formData.get("password"),
   });
-  if (!fields.success) return { error: "Enter a valid email and password (at least 8 characters)." };
+  if (!fields.success) return { error: "Enter a valid email and password (at least 12 characters)." };
   if (!isSupabaseConfigured()) return { error: "Account access is not configured yet. Please try again later." };
 
   const supabase = await createClient();
@@ -44,7 +44,7 @@ export async function signUp(
     password: formData.get("password"),
   });
   if (!fields.success) {
-    return { error: "Add your name, a valid email, and a password of at least 8 characters." };
+    return { error: "Add your name, a valid email, and a password of at least 12 characters." };
   }
   if (!isSupabaseConfigured()) return { error: "Account access is not configured yet. Please try again later." };
 
@@ -68,8 +68,52 @@ export async function signUp(
 export async function signOut() {
   if (isSupabaseConfigured()) {
     const supabase = await createClient();
-    const { error } = await supabase.auth.signOut();
+    const { error } = await supabase.auth.signOut({ scope: "global" });
     if (error) throw new Error("Unable to end this session. Please try again.");
   }
   redirect("/");
+}
+
+export async function requestPasswordReset(
+  _previousState: AuthFormState,
+  formData: FormData,
+): Promise<AuthFormState> {
+  const fields = z.object({ email: z.email().trim().max(254) }).safeParse({
+    email: formData.get("email"),
+  });
+  if (!fields.success) return { error: "Enter a valid email address." };
+  if (!isSupabaseConfigured()) return { error: "Account access is not configured yet." };
+
+  const supabase = await createClient();
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
+  const redirectTo = new URL("/auth/callback?next=%2Flogin%2Freset-password", appUrl).toString();
+  const { error } = await supabase.auth.resetPasswordForEmail(fields.data.email, { redirectTo });
+  if (error) return { error: "We couldn’t start password recovery. Check the address and try again." };
+  return {};
+}
+
+export async function resetPassword(
+  _previousState: AuthFormState,
+  formData: FormData,
+): Promise<AuthFormState> {
+  const fields = z.object({
+    password: z.string().min(12).max(128),
+    confirmPassword: z.string().min(12).max(128),
+  }).safeParse({
+    password: formData.get("password"),
+    confirmPassword: formData.get("confirmPassword"),
+  });
+  if (!fields.success || fields.data.password !== fields.data.confirmPassword) {
+    return { error: "Use matching passwords with at least 12 characters." };
+  }
+  if (!isSupabaseConfigured()) return { error: "Account access is not configured yet." };
+
+  const supabase = await createClient();
+  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  if (authError || !user) return { error: "This reset link is invalid or expired. Request a new one." };
+  const { error } = await supabase.auth.updateUser({ password: fields.data.password });
+  if (error) return { error: "The password could not be updated. Request a new reset link." };
+  const { error: signOutError } = await supabase.auth.signOut({ scope: "global" });
+  if (signOutError) return { error: "Password changed, but other sessions could not be ended. Contact support." };
+  redirect("/login?reset=1");
 }

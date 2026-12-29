@@ -67,6 +67,9 @@ export async function createRouteQuote(formData: FormData): Promise<ActionResult
   const accountResult = await accountFor(["customer"]);
   if (!accountResult.ok) return accountResult;
   const { account } = accountResult;
+  const { data: market } = await account.client.from("market_configs")
+    .select("country_code").eq("country_code", "NG").eq("enabled", true).maybeSingle();
+  if (!market) return { ok: false, error: "The Nigeria market is not enabled." };
   const { data: rateAllowed, error: rateError } = await account.client.rpc("consume_rate_limit", {
     p_bucket: "route_quote",
     p_limit: 10,
@@ -79,6 +82,7 @@ export async function createRouteQuote(formData: FormData): Promise<ActionResult
   const { data: pricingRow, error: pricingError } = await account.client
     .from("service_pricing")
     .select("base_fare_minor, minimum_fare_minor, per_kilometre_minor, per_minute_minor")
+    .eq("country_code", "NG")
     .eq("service_code", fields.data.serviceCode)
     .eq("active", true)
     .single();
@@ -474,23 +478,32 @@ export async function requestPayout(formData: FormData): Promise<ActionResult> {
 export async function addMenuItem(formData: FormData): Promise<ActionResult> {
   const priceMinor = parseNairaToKobo(formData.get("priceNaira"));
   const fields = z.object({
+    restaurantId: uuidSchema.optional(),
     name: z.string().trim().min(1).max(160),
     description: z.string().trim().max(1000),
   }).safeParse({
+    restaurantId: formData.get("restaurantId") || undefined,
     name: formData.get("name"),
     description: formData.get("description") ?? "",
   });
   if (!fields.success || priceMinor === null || priceMinor <= BigInt(0)) {
     return { ok: false, error: "Enter a menu item name and a positive price in naira." };
   }
-  const accountResult = await accountFor(["restaurant"]);
+  const accountResult = await accountFor(["restaurant", "admin"]);
   if (!accountResult.ok) return accountResult;
   const { account } = accountResult;
-  const { data: restaurant, error: restaurantError } = await account.client
-    .from("restaurants").select("id").eq("owner_id", account.userId).single();
-  if (restaurantError || !restaurant) return { ok: false, error: "Restaurant profile could not be loaded." };
+  let restaurantId = fields.data.restaurantId;
+  if (account.role === "restaurant") {
+    const { data: restaurant, error: restaurantError } = await account.client
+      .from("restaurants").select("id").eq("owner_id", account.userId).single();
+    if (restaurantError || !restaurant) return { ok: false, error: "Restaurant profile could not be loaded." };
+    restaurantId = restaurant.id;
+  }
+  if (!restaurantId) return { ok: false, error: "Select the restaurant assigned to this staff account." };
+  const { data: allowed } = await account.client.rpc("can_manage_restaurant", { p_restaurant_id: restaurantId });
+  if (!allowed) return { ok: false, error: "You do not have access to manage this restaurant." };
   const { error } = await account.client.from("menu_items").insert({
-    restaurant_id: restaurant.id,
+    restaurant_id: restaurantId,
     name: fields.data.name,
     description: fields.data.description,
     price_minor: priceMinor.toString(),
@@ -502,20 +515,31 @@ export async function addMenuItem(formData: FormData): Promise<ActionResult> {
 
 export async function saveRestaurantProfile(formData: FormData): Promise<ActionResult> {
   const fields = z.object({
+    restaurantId: uuidSchema.optional(),
     name: z.string().trim().min(2).max(160),
     address: z.string().trim().min(5).max(240),
     description: z.string().trim().max(1000),
   }).safeParse({
+    restaurantId: formData.get("restaurantId") || undefined,
     name: formData.get("name"),
     address: formData.get("address"),
     description: formData.get("description") ?? "",
   });
   if (!fields.success) return { ok: false, error: "Enter a business name and complete address." };
-  const accountResult = await accountFor(["restaurant"]);
+  const accountResult = await accountFor(["restaurant", "admin"]);
   if (!accountResult.ok) return accountResult;
-  const { error } = await accountResult.account.client.from("restaurants")
-    .update(fields.data)
-    .eq("owner_id", accountResult.account.userId);
+  const { restaurantId, ...restaurantFields } = fields.data;
+  let update = accountResult.account.client.from("restaurants").update(restaurantFields);
+  if (accountResult.account.role === "restaurant") {
+    update = update.eq("owner_id", accountResult.account.userId);
+  } else if (restaurantId) {
+    const { data: allowed } = await accountResult.account.client.rpc("can_manage_restaurant", { p_restaurant_id: restaurantId });
+    if (!allowed) return { ok: false, error: "You do not have access to manage this restaurant." };
+    update = update.eq("id", restaurantId);
+  } else {
+    return { ok: false, error: "Select the restaurant assigned to this staff account." };
+  }
+  const { error } = await update;
   if (error) return { ok: false, error: "Restaurant profile could not be updated." };
   revalidatePath("/dashboard");
   return { ok: true, message: "Restaurant profile updated." };
@@ -527,8 +551,15 @@ export async function setMenuItemAvailability(formData: FormData): Promise<Actio
     available: z.enum(["true", "false"]),
   }).safeParse({ id: formData.get("id"), available: formData.get("available") });
   if (!fields.success) return { ok: false, error: "Invalid menu item update." };
-  const accountResult = await accountFor(["restaurant"]);
+  const accountResult = await accountFor(["restaurant", "admin"]);
   if (!accountResult.ok) return accountResult;
+  if (accountResult.account.role === "admin") {
+    const { data: item } = await accountResult.account.client.from("menu_items").select("restaurant_id")
+      .eq("id", fields.data.id).maybeSingle();
+    if (!item) return { ok: false, error: "Menu item is unavailable to this account." };
+    const { data: allowed } = await accountResult.account.client.rpc("can_manage_restaurant", { p_restaurant_id: item.restaurant_id });
+    if (!allowed) return { ok: false, error: "You do not have access to manage this restaurant." };
+  }
   const { error } = await accountResult.account.client.from("menu_items")
     .update({ available: fields.data.available === "true" })
     .eq("id", fields.data.id);
@@ -584,14 +615,18 @@ export async function reviewApplication(formData: FormData): Promise<ActionResul
 }
 
 export async function getVerificationDocumentUrl(formData: FormData): Promise<ActionResult<{ url: string }>> {
-  const fields = z.object({ path: z.string().min(1).max(500) }).safeParse({
+  const fields = z.object({
+    path: z.string().min(1).max(500),
+    bucket: z.enum(["verification-documents", "kyc-private"]).default("verification-documents"),
+  }).safeParse({
     path: formData.get("path"),
+    bucket: formData.get("bucket") ?? "verification-documents",
   });
   if (!fields.success) return { ok: false, error: "Invalid document request." };
   const accountResult = await accountFor(["admin"]);
   if (!accountResult.ok) return accountResult;
   const { data, error } = await accountResult.account.client.storage
-    .from("verification-documents")
+    .from(fields.data.bucket)
     .createSignedUrl(fields.data.path, 120);
   if (error || !data?.signedUrl) return { ok: false, error: "This private document could not be opened." };
   return { ok: true, message: "Temporary review link created.", data: { url: data.signedUrl } };
@@ -620,7 +655,10 @@ export async function saveServicePricing(formData: FormData): Promise<ActionResu
   }
   const accountResult = await accountFor(["admin"]);
   if (!accountResult.ok) return accountResult;
+  const { data: owner } = await accountResult.account.client.rpc("is_platform_owner");
+  if (!owner) return { ok: false, error: "Only the platform owner can change platform fare pricing." };
   const { error } = await accountResult.account.client.from("service_pricing").upsert({
+    country_code: "NG",
     service_code: fields.data.serviceCode,
     currency: "NGN",
     base_fare_minor: baseFare.toString(),
@@ -629,7 +667,7 @@ export async function saveServicePricing(formData: FormData): Promise<ActionResu
     per_minute_minor: perMinute.toString(),
     active: fields.data.active === "true",
     updated_by: accountResult.account.userId,
-  }, { onConflict: "service_code" });
+  }, { onConflict: "country_code,service_code" });
   if (error) return { ok: false, error: "Pricing could not be saved. Check administrator access and database setup." };
   revalidatePath("/dashboard");
   return { ok: true, message: "Pricing saved and recorded in the audit log." };
@@ -650,6 +688,8 @@ export async function saveCommissionRule(formData: FormData): Promise<ActionResu
   const rateBasisPoints = Math.round(rate * 100);
   const accountResult = await accountFor(["admin"]);
   if (!accountResult.ok) return accountResult;
+  const { data: owner } = await accountResult.account.client.rpc("is_platform_owner");
+  if (!owner) return { ok: false, error: "Only the platform owner can change commission rules." };
   const { error } = await accountResult.account.client.from("commission_rules").upsert({
     ride_type: fields.data.rideType,
     rate_basis_points: rateBasisPoints,
@@ -668,6 +708,8 @@ export async function setRestaurantActive(formData: FormData): Promise<ActionRes
   if (!fields.success) return { ok: false, error: "Invalid restaurant update." };
   const accountResult = await accountFor(["admin"]);
   if (!accountResult.ok) return accountResult;
+  const { data: owner } = await accountResult.account.client.rpc("is_platform_owner");
+  if (!owner) return { ok: false, error: "Only the platform owner can activate or deactivate restaurants." };
   const { error } = await accountResult.account.client.from("restaurants")
     .update({ is_active: fields.data.active === "true" })
     .eq("id", fields.data.id);
@@ -697,4 +739,204 @@ export async function reviewPayout(formData: FormData): Promise<ActionResult> {
   if (error) return { ok: false, error: "Payout status could not be updated." };
   revalidatePath("/dashboard");
   return { ok: true, message: "Payout status updated and audited." };
+}
+
+export async function sendPhoneVerification(formData: FormData): Promise<ActionResult> {
+  const fields = z.object({
+    phone: z.string().trim().regex(/^\+[1-9]\d{7,14}$/),
+  }).safeParse({ phone: formData.get("phone") });
+  if (!fields.success) return { ok: false, error: "Enter a phone number in international format, such as +2348012345678." };
+  const accountResult = await accountFor(["customer", "partner", "restaurant", "admin"]);
+  if (!accountResult.ok) return accountResult;
+  const { error } = await accountResult.account.client.auth.updateUser({ phone: fields.data.phone });
+  if (error) return { ok: false, error: "Phone verification could not be sent. Check the number and SMS provider configuration." };
+  return { ok: true, message: "Verification code sent by the configured Supabase phone provider." };
+}
+
+export async function confirmPhoneVerification(formData: FormData): Promise<ActionResult> {
+  const fields = z.object({
+    phone: z.string().trim().regex(/^\+[1-9]\d{7,14}$/),
+    token: z.string().trim().regex(/^\d{6,8}$/),
+  }).safeParse({ phone: formData.get("phone"), token: formData.get("token") });
+  if (!fields.success) return { ok: false, error: "Enter the phone number and verification code." };
+  const accountResult = await accountFor(["customer", "partner", "restaurant", "admin"]);
+  if (!accountResult.ok) return accountResult;
+  const { error } = await accountResult.account.client.auth.verifyOtp({
+    phone: fields.data.phone,
+    token: fields.data.token,
+    type: "phone_change",
+  });
+  if (error) return { ok: false, error: "The phone verification code is invalid or expired." };
+  revalidatePath("/dashboard");
+  return { ok: true, message: "Phone number verified." };
+}
+
+export async function submitKycDetails(formData: FormData): Promise<ActionResult> {
+  const fields = z.object({
+    countryCode: z.enum(["NG", "GB"]),
+    legalName: z.string().trim().min(2).max(160),
+    dateOfBirth: z.iso.date(),
+    address: z.string().trim().min(5).max(300),
+    identityDocumentType: z.enum(["national_id", "passport", "drivers_licence"]),
+    identityLastFour: z.string().trim().regex(/^[A-Za-z0-9]{4}$/),
+  }).safeParse({
+    countryCode: formData.get("countryCode"),
+    legalName: formData.get("legalName"),
+    dateOfBirth: formData.get("dateOfBirth"),
+    address: formData.get("address"),
+    identityDocumentType: formData.get("identityDocumentType"),
+    identityLastFour: formData.get("identityLastFour"),
+  });
+  if (!fields.success || new Date(fields.data.dateOfBirth).getTime() > Date.now() - 18 * 365.25 * 24 * 60 * 60 * 1000) {
+    return { ok: false, error: "Enter valid identity details. Applicants must be at least 18." };
+  }
+  const accountResult = await accountFor(["customer", "partner", "restaurant"]);
+  if (!accountResult.ok) return accountResult;
+  const { data: enabledMarket } = await accountResult.account.client.from("market_configs")
+    .select("country_code").eq("country_code", fields.data.countryCode).eq("enabled", true).maybeSingle();
+  if (!enabledMarket) return { ok: false, error: "Identity verification is not enabled for that market yet." };
+  const { error } = await accountResult.account.client.from("kyc_submissions").upsert({
+    user_id: accountResult.account.userId,
+    country_code: fields.data.countryCode,
+    legal_name: fields.data.legalName,
+    date_of_birth: fields.data.dateOfBirth,
+    address: fields.data.address,
+    identity_document_type: fields.data.identityDocumentType,
+    identity_last_four: fields.data.identityLastFour,
+    status: "pending",
+    requested_information: "",
+  }, { onConflict: "user_id" });
+  if (error) return { ok: false, error: "Verification details could not be saved. Check that the Milestone 3 migration is applied." };
+  revalidatePath("/dashboard");
+  return { ok: true, message: "Identity details submitted for verification." };
+}
+
+export async function uploadKycDocuments(formData: FormData): Promise<ActionResult> {
+  const accountResult = await accountFor(["customer", "partner", "restaurant"]);
+  if (!accountResult.ok) return accountResult;
+  const { account } = accountResult;
+  const [{ data: submission, error: submissionError }, { data: application }] = await Promise.all([
+    account.client.from("kyc_submissions").select("id, country_code").eq("user_id", account.userId).single(),
+    account.client.from("partner_applications").select("kind").eq("applicant_id", account.userId).maybeSingle(),
+  ]);
+  if (submissionError || !submission) return { ok: false, error: "Submit identity details before uploading verification documents." };
+
+  const types = [
+    { field: "identityDocument", type: "identity" as const, required: true },
+    { field: "profilePhoto", type: "profile_photo" as const, required: true },
+    { field: "vehicleDocument", type: "vehicle" as const, required: account.role === "partner" || application?.kind === "partner" },
+  ];
+  const uploads: Array<{ file: File; type: (typeof types)[number]["type"]; extension: string }> = [];
+  for (const item of types) {
+    const value = formData.get(item.field);
+    if (value instanceof File && value.size > 0) {
+      const extension = documentMimeTypes[value.type];
+      if (!extension || value.size > VERIFICATION_FILE_LIMIT_BYTES ||
+          (item.type === "profile_photo" && value.type === "application/pdf")) {
+        return { ok: false, error: "Documents must be PDF, JPEG, PNG, or WebP files up to 10 MB." };
+      }
+      uploads.push({ file: value, type: item.type, extension });
+    } else if (item.required) {
+      return { ok: false, error: "Upload identity and profile-photo documents; partners must also upload vehicle documents." };
+    }
+  }
+  for (const { file, type, extension } of uploads) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (!isAllowedVerificationDocument(file.type, file.size, bytes)) {
+      return { ok: false, error: "A document’s contents do not match its declared file type." };
+    }
+    const path = `${account.userId}/${randomUUID()}.${extension}`;
+    const { error: storageError } = await account.client.storage.from("kyc-private")
+      .upload(path, bytes, { contentType: file.type, upsert: false });
+    if (storageError) return { ok: false, error: "A private verification document could not be uploaded." };
+    const { error: metadataError } = await account.client.from("kyc_documents").insert({
+      user_id: account.userId,
+      submission_id: submission.id,
+      storage_path: path,
+      document_type: type,
+      content_type: file.type,
+    });
+    if (metadataError) {
+      const { error: cleanupError } = await account.client.storage.from("kyc-private").remove([path]);
+      if (cleanupError) console.error("movana.kyc_document.cleanup_failed", cleanupError.name);
+      return { ok: false, error: "Document records could not be saved. Please upload again." };
+    }
+  }
+  revalidatePath("/dashboard");
+  return { ok: true, message: "Documents uploaded to private verification storage." };
+}
+
+export async function reviewKycSubmission(formData: FormData): Promise<ActionResult> {
+  const fields = z.object({
+    id: uuidSchema,
+    decision: z.enum(["in_review", "requires_information", "approved", "rejected"]),
+    note: z.string().trim().min(3).max(1000),
+  }).safeParse({
+    id: formData.get("id"),
+    decision: formData.get("decision"),
+    note: formData.get("note"),
+  });
+  if (!fields.success) return { ok: false, error: "Provide a valid KYC decision and review note." };
+  const accountResult = await accountFor(["admin"]);
+  if (!accountResult.ok) return accountResult;
+  const { error } = await accountResult.account.client.rpc("review_kyc_submission", {
+    p_submission_id: fields.data.id,
+    p_decision: fields.data.decision,
+    p_note: fields.data.note,
+  });
+  if (error) return { ok: false, error: "KYC review was denied or could not be completed." };
+  revalidatePath("/dashboard");
+  return { ok: true, message: "KYC decision saved, an in-app notification was recorded, and an audit entry was written." };
+}
+
+export async function manageStaffAccount(formData: FormData): Promise<ActionResult> {
+  const fields = z.object({
+    userId: uuidSchema,
+    staffRole: z.enum(["operations_manager", "finance_manager", "kyc_officer", "customer_support", "restaurant_manager", "revoke"]),
+    active: z.enum(["true", "false"]).default("true"),
+    restaurantId: uuidSchema.optional(),
+  }).safeParse({
+    userId: formData.get("userId"),
+    staffRole: formData.get("staffRole"),
+    active: formData.get("active") ?? "true",
+    restaurantId: formData.get("restaurantId") || undefined,
+  });
+  if (!fields.success) return { ok: false, error: "Select a registered user and valid staff role." };
+  const accountResult = await accountFor(["admin"]);
+  if (!accountResult.ok) return accountResult;
+  const { error } = await accountResult.account.client.rpc("manage_staff_account", {
+    p_user_id: fields.data.userId,
+    p_staff_role: fields.data.staffRole === "revoke" ? null : fields.data.staffRole,
+    p_active: fields.data.active === "true",
+    p_restaurant_id: fields.data.restaurantId ?? null,
+  });
+  if (error) return { ok: false, error: "Only the platform owner can manage staff. The target must have a verified account." };
+  revalidatePath("/dashboard");
+  return { ok: true, message: fields.data.staffRole === "revoke" ? "Staff access revoked and audited." : "Staff role saved and audited." };
+}
+
+export async function setMarketEnabled(formData: FormData): Promise<ActionResult> {
+  const fields = z.object({
+    countryCode: z.enum(["NG", "GB"]),
+    enabled: z.enum(["true", "false"]),
+  }).safeParse({
+    countryCode: formData.get("countryCode"),
+    enabled: formData.get("enabled"),
+  });
+  if (!fields.success) return { ok: false, error: "Invalid market configuration." };
+  const accountResult = await accountFor(["admin"]);
+  if (!accountResult.ok) return accountResult;
+  const { data: isOwner } = await accountResult.account.client.rpc("is_platform_owner");
+  if (!isOwner) return { ok: false, error: "Only the platform owner can manage country markets." };
+  const { error } = await accountResult.account.client.from("market_configs")
+    .update({ enabled: fields.data.enabled === "true" })
+    .eq("country_code", fields.data.countryCode);
+  if (error) return {
+    ok: false,
+    error: fields.data.countryCode === "GB" && fields.data.enabled === "true"
+      ? "UK operations remain blocked until GBP rides, orders, ledger, and payout reconciliation are implemented and validated."
+      : "Market availability could not be changed.",
+  };
+  revalidatePath("/dashboard");
+  return { ok: true, message: "Market availability updated." };
 }
