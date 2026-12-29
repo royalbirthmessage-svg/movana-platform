@@ -9,22 +9,29 @@ import {
   advanceFoodOrder,
   advanceRide,
   bookRide,
+  confirmPhoneVerification,
   createDelivery,
   createRouteQuote,
   getVerificationDocumentUrl,
+  manageStaffAccount,
   placeFoodOrder,
   requestPayout,
   reviewApplication,
+  reviewKycSubmission,
   reviewPayout,
+  sendPhoneVerification,
   saveCommissionRule,
   saveRestaurantProfile,
   saveServicePricing,
+  setMarketEnabled,
   setRestaurantActive,
   setMenuItemAvailability,
   setPartnerAvailability,
   submitPartnerApplication,
   submitRestaurantApplication,
+  submitKycDetails,
   uploadPartnerDocuments,
+  uploadKycDocuments,
   type ActionResult,
 } from "./actions";
 import { formatNaira } from "@/lib/fare";
@@ -71,6 +78,132 @@ function ActionForm({
         {pending ? "Saving…" : label}
       </button>
     </form>
+  );
+}
+
+export function PhoneVerificationForms({ currentPhone }: { currentPhone: string }) {
+  return (
+    <div className="workflow-stack">
+      <ActionForm action={sendPhoneVerification} label="Send verification code">
+        <label className="field-label">Phone number (international format)
+          <input name="phone" type="tel" autoComplete="tel" defaultValue={currentPhone} required placeholder="+2348012345678" />
+        </label>
+      </ActionForm>
+      <ActionForm action={confirmPhoneVerification} label="Verify phone number">
+        <label className="field-label">Phone number
+          <input name="phone" type="tel" autoComplete="tel" defaultValue={currentPhone} required />
+        </label>
+        <label className="field-label">SMS verification code
+          <input name="token" inputMode="numeric" autoComplete="one-time-code" minLength={6} maxLength={8} required />
+        </label>
+      </ActionForm>
+    </div>
+  );
+}
+
+export function KycSubmissionForms({
+  countryCode,
+  existing,
+  vehicleRequired,
+}: {
+  countryCode: "NG" | "GB";
+  existing: { legalName: string; dateOfBirth: string; address: string; identityDocumentType: string; identityLastFour: string } | null;
+  vehicleRequired: boolean;
+}) {
+  return (
+    <div className="workflow-stack">
+      <ActionForm action={submitKycDetails} label="Save identity details">
+        <label className="field-label">Country
+          <select name="countryCode" defaultValue={countryCode}><option value="NG">Nigeria</option><option value="GB">United Kingdom</option></select>
+        </label>
+        <label className="field-label">Legal name
+          <input name="legalName" minLength={2} maxLength={160} defaultValue={existing?.legalName} required />
+        </label>
+        <label className="field-label">Date of birth
+          <input name="dateOfBirth" type="date" defaultValue={existing?.dateOfBirth} required />
+        </label>
+        <label className="field-label">Home address
+          <textarea name="address" minLength={5} maxLength={300} defaultValue={existing?.address} required />
+        </label>
+        <label className="field-label">Identity document
+          <select name="identityDocumentType" defaultValue={existing?.identityDocumentType ?? "national_id"}>
+            <option value="national_id">National ID</option><option value="passport">Passport</option><option value="drivers_licence">Driver licence</option>
+          </select>
+        </label>
+        <label className="field-label">Last four characters of document number
+          <input name="identityLastFour" minLength={4} maxLength={4} defaultValue={existing?.identityLastFour} required />
+        </label>
+        <p className="muted-small">Full document numbers are not stored. Identity and personal details are visible only to you and authorised KYC reviewers.</p>
+      </ActionForm>
+      <ActionForm action={uploadKycDocuments} label="Upload private KYC documents">
+        <label className="field-label">Identity document (PDF/JPEG/PNG/WebP, max 10 MB)
+          <input name="identityDocument" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required />
+        </label>
+        <label className="field-label">Profile photograph (JPEG/PNG/WebP, max 10 MB)
+          <input name="profilePhoto" type="file" accept="image/jpeg,image/png,image/webp" required />
+        </label>
+        <label className="field-label">Vehicle documentation {vehicleRequired ? "(required)" : "(if applicable)"}
+          <input name="vehicleDocument" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required={vehicleRequired} />
+        </label>
+      </ActionForm>
+    </div>
+  );
+}
+
+export function KycReviewControl({ id }: { id: string }) {
+  return (
+    <ActionForm action={reviewKycSubmission} label="Save KYC decision">
+      <input type="hidden" name="id" value={id} />
+      <label className="field-label">Decision
+        <select name="decision" defaultValue="in_review">
+          <option value="in_review">In review</option><option value="requires_information">Request information</option>
+          <option value="approved">Approve</option><option value="rejected">Reject</option>
+        </select>
+      </label>
+      <label className="field-label">Review note or requested information
+        <textarea name="note" minLength={3} maxLength={1000} required />
+      </label>
+    </ActionForm>
+  );
+}
+
+export function StaffAccountForm() {
+  return (
+    <ActionForm action={manageStaffAccount} label="Save staff access">
+      <label className="field-label">Registered account user ID
+        <input name="userId" minLength={36} maxLength={36} required placeholder="Paste the user UUID from the account record" />
+      </label>
+      <label className="field-label">Role
+        <select name="staffRole" defaultValue="operations_manager">
+          <option value="operations_manager">Operations manager</option>
+          <option value="finance_manager">Finance manager</option>
+          <option value="kyc_officer">KYC officer</option>
+          <option value="customer_support">Customer support</option>
+          <option value="restaurant_manager">Restaurant manager</option>
+          <option value="revoke">Revoke staff access</option>
+        </select>
+      </label>
+      <label className="field-label">Restaurant ID (required for restaurant manager)
+        <input name="restaurantId" minLength={36} maxLength={36} placeholder="Leave blank for other roles" />
+      </label>
+      <small>Only the platform owner can grant, change, or revoke access. The account must have a verified email.</small>
+    </ActionForm>
+  );
+}
+
+export function MarketAvailabilityControl({
+  countryCode,
+  enabled,
+}: {
+  countryCode: "NG" | "GB";
+  enabled: boolean;
+}) {
+  return (
+    <ActionForm action={setMarketEnabled} label={enabled ? "Disable market" : "Enable market"} className="inline-action-form">
+      <input type="hidden" name="countryCode" value={countryCode} />
+      <input type="hidden" name="enabled" value={enabled ? "false" : "true"} />
+      {countryCode === "GB" && !enabled && <small>Activation is blocked until UK financial workflows are implemented and audited.</small>}
+    </ActionForm>
   );
 }
 
@@ -385,9 +518,10 @@ export function PayoutRequestForm() {
   );
 }
 
-export function MenuItemForm() {
+export function MenuItemForm({ restaurantId }: { restaurantId?: string } = {}) {
   return (
     <ActionForm action={addMenuItem} label="Add menu item">
+      {restaurantId && <input type="hidden" name="restaurantId" value={restaurantId} />}
       <label className="field-label">Item name<input name="name" minLength={1} maxLength={160} required /></label>
       <label className="field-label">Description<input name="description" maxLength={1000} /></label>
       <label className="field-label">Price (NGN)<input name="priceNaira" inputMode="decimal" pattern="[0-9,]+(\.[0-9]{1,2})?" required /></label>
@@ -399,13 +533,16 @@ export function RestaurantProfileForm({
   name,
   address,
   description,
+  restaurantId,
 }: {
   name: string;
   address: string;
   description: string;
+  restaurantId?: string;
 }) {
   return (
     <ActionForm action={saveRestaurantProfile} label="Save restaurant profile">
+      {restaurantId && <input type="hidden" name="restaurantId" value={restaurantId} />}
       <label className="field-label">Business name<input name="name" defaultValue={name} minLength={2} maxLength={160} required /></label>
       <label className="field-label">Address<input name="address" defaultValue={address} minLength={5} maxLength={240} required /></label>
       <label className="field-label">Description<input name="description" defaultValue={description} maxLength={1000} /></label>
@@ -475,12 +612,21 @@ export function ApplicationReviewControl({ id }: { id: string }) {
   );
 }
 
-export function VerificationDocumentLink({ path, type }: { path: string; type: string }) {
+export function VerificationDocumentLink({
+  path,
+  type,
+  bucket = "verification-documents",
+}: {
+  path: string;
+  type: string;
+  bucket?: "verification-documents" | "kyc-private";
+}) {
   const [result, setResult] = useState<ActionResult<{ url: string }> | null>(null);
   const [pending, startTransition] = useTransition();
   function openDocument() {
     const formData = new FormData();
     formData.set("path", path);
+    formData.set("bucket", bucket);
     startTransition(async () => setResult(await getVerificationDocumentUrl(formData)));
   }
   return (
@@ -533,7 +679,6 @@ export function PayoutReviewControl({ id, status }: { id: string; status: string
   const allowed: Record<string, string[]> = {
     requested: ["approved", "rejected"],
     approved: ["processing", "rejected"],
-    processing: ["paid"],
   };
   const transitions = allowed[status] ?? [];
   if (!transitions.length) return null;
@@ -541,8 +686,8 @@ export function PayoutReviewControl({ id, status }: { id: string; status: string
     <ActionForm action={reviewPayout} label="Update payout">
       <input type="hidden" name="id" value={id} />
       <label className="field-label">Next status<select name="nextStatus">{transitions.map((next) => <option key={next} value={next}>{next}</option>)}</select></label>
-      {transitions.includes("paid") && <label className="field-label">Verified provider transfer reference<input name="providerReference" minLength={3} maxLength={120} /></label>}
-      {transitions.includes("paid") && <small>Required only when marking paid. Confirm the transfer independently; MOVANA does not send the payout.</small>}
+      {transitions.includes("paid") && <label className="field-label">Provider transfer reference<input name="providerReference" minLength={3} maxLength={120} /></label>}
+      {status === "processing" && <small>Payout cannot be marked paid until a signed provider success webhook has confirmed the transfer. Provider integration is not configured.</small>}
     </ActionForm>
   );
 }

@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Your account" };
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ mode?: string; registered?: string; callback?: string }>;
+  searchParams: Promise<{ mode?: string; registered?: string; callback?: string; reset?: string }>;
 }) {
   const params = await searchParams;
   const mode = params.mode === "signup" ? "signup" : "signin";
@@ -33,6 +33,7 @@ export default async function LoginPage({
           registered={params.registered === "1"}
           callbackError={params.callback === "error"}
         />
+        {params.reset === "1" && <p className="auth-success" role="status">Password updated. Other active sessions have been signed out.</p>}
       </section>
     </main>
   );

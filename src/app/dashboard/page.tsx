@@ -23,12 +23,16 @@ import {
   DeliveryStatusControl,
   FoodOrderForm,
   FoodOrderStatusControl,
+  KycReviewControl,
+  KycSubmissionForms,
+  MarketAvailabilityControl,
   MenuAvailabilityControl,
   MenuItemForm,
   OpenDeliveryAccept,
   OpenRideAccept,
   PartnerApplicationForms,
   PartnerAvailability,
+  PhoneVerificationForms,
   PayoutRequestForm,
   PayoutReviewControl,
   RestaurantActivationControl,
@@ -36,6 +40,7 @@ import {
   RideRequestForm,
   RideStatusControl,
   ServicePricingForm,
+  StaffAccountForm,
   VerificationDocumentLink,
 } from "./workflow-forms";
 
@@ -88,9 +93,14 @@ const navItems: Record<AccountRole, Array<{ href: string; label: string }>> = {
   ],
   admin: [
     { href: "#applications", label: "Applications" },
+    { href: "#kyc", label: "KYC" },
     { href: "#pricing", label: "Pricing" },
     { href: "#operations", label: "Operations" },
+    { href: "#markets", label: "Markets" },
+    { href: "#payments", label: "Payments" },
     { href: "#payouts", label: "Payouts" },
+    { href: "#staff", label: "Staff" },
+    { href: "#audit", label: "Audit" },
   ],
 };
 
@@ -108,7 +118,7 @@ function SetupMessage() {
       <section className="portal-main">
         <div className="eyebrow">ACCOUNT SPACE</div>
         <h1>Secure access is being set up.</h1>
-        <p className="portal-lede">MOVANA uses Supabase Auth and PostgreSQL. Connect a project and apply both database migrations to enable the protected workflows.</p>
+        <p className="portal-lede">MOVANA uses Supabase Auth and PostgreSQL. Connect a project and apply all documented database migrations to enable the protected workflows.</p>
         <div className="portal-alert"><ShieldCheck size={18} /><div><strong>Supabase configuration required</strong><p>Add the public project URL and anon key, the server-only service-role key used to store signed route quotes, and apply the documented database migrations.</p></div></div>
       </section>
     </main>
@@ -161,6 +171,61 @@ function formatDate(value: string) {
 
 function RecordCard({ children, className }: { children: React.ReactNode; className?: string }) {
   return <article className={`record-card ${className ?? ""}`}>{children}</article>;
+}
+
+async function AccountVerificationSection({
+  client,
+  userId,
+}: {
+  client: Awaited<ReturnType<typeof createClient>>;
+  userId: string;
+}) {
+  const [profileResult, kycResult, marketResult, applicationResult, notificationResult] = await Promise.all([
+    client.from("profiles").select("phone, phone_verified_at, role").eq("id", userId).single(),
+    client.from("kyc_submissions").select("id, country_code, legal_name, date_of_birth, address, identity_document_type, identity_last_four, status, review_note, requested_information").eq("user_id", userId).maybeSingle(),
+    client.from("market_configs").select("country_code").eq("enabled", true).order("country_code"),
+    client.from("partner_applications").select("kind").eq("applicant_id", userId).maybeSingle(),
+    client.from("notifications").select("id, category, title, body, created_at, read_at")
+      .eq("user_id", userId).order("created_at", { ascending: false }).limit(20),
+  ]);
+  return (
+    <>
+      <Section id="account-verification" title="Account and identity verification" description="Phone OTPs use the configured Supabase SMS provider. Identity files are private and review access is restricted.">
+        {profileResult.error || kycResult.error ? (
+          <ErrorNotice message="Verification features are unavailable. Apply the Milestone 3 migration and configure the Supabase SMS provider." />
+        ) : (
+          <>
+            <div className="portal-alert"><ShieldCheck size={18} /><div><strong>{profileResult.data?.phone_verified_at ? "Phone verified" : "Phone not verified"}</strong><p>{profileResult.data?.phone_verified_at ? profileResult.data.phone : "Verify your phone using a one-time SMS code."}</p></div></div>
+            {!profileResult.data?.phone_verified_at && <PhoneVerificationForms currentPhone={profileResult.data?.phone ?? ""} />}
+            <div className="record-heading"><strong>Identity review</strong><StatusPill status={kycResult.data?.status ?? "not submitted"} /></div>
+            {kycResult.data?.review_note && <p>{kycResult.data.review_note}</p>}
+            {kycResult.data?.requested_information && <p className="form-error">More information requested: {kycResult.data.requested_information}</p>}
+            <KycSubmissionForms
+              countryCode={kycResult.data?.country_code ?? (marketResult.data?.some((market) => market.country_code === "NG") ? "NG" : "GB")}
+              vehicleRequired={profileResult.data?.role === "partner" || applicationResult.data?.kind === "partner"}
+              existing={kycResult.data ? {
+                legalName: kycResult.data.legal_name,
+                dateOfBirth: kycResult.data.date_of_birth,
+                address: kycResult.data.address,
+                identityDocumentType: kycResult.data.identity_document_type,
+                identityLastFour: kycResult.data.identity_last_four,
+              } : null}
+            />
+            <h3 className="subsection-title">Account notifications</h3>
+            <div className="record-list">
+              {(notificationResult.data ?? []).map((notification) => (
+                <RecordCard key={notification.id}>
+                  <div className="record-heading"><strong>{notification.title}</strong><StatusPill status={notification.category} /></div>
+                  <p>{notification.body}</p><small>{formatDate(notification.created_at)}{notification.read_at ? " · Read" : " · Unread"}</small>
+                </RecordCard>
+              ))}
+              {!notificationResult.data?.length && <EmptyState>No account notifications yet.</EmptyState>}
+            </div>
+          </>
+        )}
+      </Section>
+    </>
+  );
 }
 
 function PartnerCommissionEstimate({
@@ -220,7 +285,8 @@ async function renderCustomerDashboard(
 
   return (
     <>
-      {sectionErrors.length > 0 && <ErrorNotice message="Some MOVANA records could not be loaded. Check that both migrations are applied and refresh the page." />}
+      <AccountVerificationSection client={client} userId={userId} />
+      {sectionErrors.length > 0 && <ErrorNotice message="Some MOVANA records could not be loaded. Check that all documented migrations are applied and refresh the page." />}
       <div className="customer-hero-grid">
         <article className="portal-card portal-card-wide">
           <span className="portal-card-icon"><Bike size={17} /></span>
@@ -314,6 +380,7 @@ async function renderPartnerDashboard(client: Awaited<ReturnType<typeof createCl
 
   return (
     <>
+      <AccountVerificationSection client={client} userId={userId} />
       {sectionErrors.length > 0 && <ErrorNotice message="Some partner records could not be loaded. Confirm your verification and migration setup, then refresh." />}
       <div className="metrics-grid">
         <article className="metric-card"><span>Available recorded balance</span><strong>{formatNaira(availableEarnings)}</strong><small>Ledger balance less pending payout requests</small></article>
@@ -406,6 +473,7 @@ async function renderRestaurantDashboard(client: Awaited<ReturnType<typeof creat
 
   return (
     <>
+      <AccountVerificationSection client={client} userId={userId} />
       {menuResult.error || ordersResult.error || ledgerResult.error ? <ErrorNotice message="Some restaurant data could not be loaded. Confirm the Milestone 2 migration is applied." /> : null}
       <div className="portal-alert"><Utensils size={18} /><div><strong>{restaurant.is_active ? "Restaurant is active" : "Awaiting activation"}</strong><p>{restaurant.is_active ? "Customers can browse available items and place cash pickup orders." : "An administrator must activate your restaurant before customers can place orders."}</p></div></div>
       <Section id="restaurant-profile" title="Restaurant profile">
@@ -460,9 +528,12 @@ function AdminDashboard({ client }: { client: Awaited<ReturnType<typeof createCl
 }
 
 async function renderAdminDashboard(client: Awaited<ReturnType<typeof createClient>>) {
+  const { data: owner } = await client.rpc("is_platform_owner");
+  if (!owner) return renderStaffDashboard(client);
+
   const [applicationsResult, pricingResult, commissionResult, ridesResult, deliveriesResult, ordersResult, payoutsResult, restaurantsResult] = await Promise.all([
     client.from("partner_applications").select("id, applicant_id, kind, status, vehicle_type, vehicle_registration, restaurant_name, restaurant_address, created_at").eq("status", "pending").order("created_at"),
-    client.from("service_pricing").select("service_code, base_fare_minor, minimum_fare_minor, per_kilometre_minor, per_minute_minor, active").order("service_code"),
+    client.from("service_pricing").select("country_code, service_code, base_fare_minor, minimum_fare_minor, per_kilometre_minor, per_minute_minor, active").eq("country_code", "NG").order("service_code"),
     client.from("commission_rules").select("ride_type, rate_basis_points").order("ride_type"),
     client.from("rides").select("id, ride_type, status, pickup_label, dropoff_label, fare_minor, customer_id, partner_id, created_at").order("created_at", { ascending: false }).limit(50),
     client.from("deliveries").select("id, status, pickup_address, dropoff_address, fare_minor, customer_id, partner_id, created_at").order("created_at", { ascending: false }).limit(50),
@@ -470,15 +541,30 @@ async function renderAdminDashboard(client: Awaited<ReturnType<typeof createClie
     client.from("payout_requests").select("id, partner_id, amount_minor, status, created_at").order("created_at", { ascending: false }).limit(50),
     client.from("restaurants").select("id, name, owner_id, is_active, address").order("name"),
   ]);
+  const [staffResult, marketResult, providersResult, kycResult] = await Promise.all([
+    client.from("staff_accounts").select("user_id, staff_role, active, created_at, profiles(full_name, email)").order("created_at", { ascending: false }),
+    client.from("market_configs").select("country_code, country_name, currency_code, timezone_name, enabled").order("country_code"),
+    client.from("market_payment_providers").select("country_code, provider_code, enabled, required_secret_names").order("country_code"),
+    client.from("kyc_submissions").select("id, user_id, country_code, legal_name, status, review_note, requested_information, created_at").in("status", ["pending", "in_review", "requires_information"]).order("created_at").limit(50),
+  ]);
+  const [profilesResult, paymentsResult, auditResult] = await Promise.all([
+    client.from("profiles").select("id, email, full_name, phone, role, created_at").order("created_at", { ascending: false }).limit(100),
+    client.from("payment_transactions").select("id, user_id, country_code, currency, amount_minor, provider, provider_reference, status, created_at").order("created_at", { ascending: false }).limit(100),
+    client.from("audit_logs").select("id, actor_id, action, entity_type, entity_id, created_at").order("created_at", { ascending: false }).limit(100),
+  ]);
+  const kycIds = (kycResult.data ?? []).map((item) => item.id);
+  const kycDocuments = kycIds.length
+    ? await client.from("kyc_documents").select("submission_id, document_type, storage_path, review_status").in("submission_id", kycIds)
+    : { data: [], error: null };
   const applications = applicationsResult.data ?? [];
   const documentResult = applications.length
     ? await client.from("partner_documents").select("partner_id, document_type, storage_path, review_status").in("partner_id", applications.map((application) => application.applicant_id))
     : { data: [], error: null };
-  const fetchErrors = [applicationsResult.error, pricingResult.error, commissionResult.error, ridesResult.error, deliveriesResult.error, ordersResult.error, payoutsResult.error, restaurantsResult.error, documentResult.error].filter(Boolean);
+  const fetchErrors = [applicationsResult.error, pricingResult.error, commissionResult.error, ridesResult.error, deliveriesResult.error, ordersResult.error, payoutsResult.error, restaurantsResult.error, documentResult.error, staffResult.error, marketResult.error, providersResult.error, kycResult.error, kycDocuments.error, profilesResult.error, paymentsResult.error, auditResult.error].filter(Boolean);
 
   return (
     <>
-      {fetchErrors.length > 0 && <ErrorNotice message="Some administrator records could not be loaded. Confirm that both database migrations are applied." />}
+      {fetchErrors.length > 0 && <ErrorNotice message="Some administrator records could not be loaded. Confirm that all documented migrations are applied." />}
       <div className="metrics-grid">
         <article className="metric-card"><span>Pending applications</span><strong>{applications.length}</strong><small>Driver and restaurant reviews</small></article>
         <article className="metric-card"><span>Ride requests</span><strong>{ridesResult.data?.length ?? "—"}</strong><small>Recent operational records</small></article>
@@ -504,6 +590,21 @@ async function renderAdminDashboard(client: Awaited<ReturnType<typeof createClie
             );
           })}
           {!applications.length && <EmptyState>There are no pending applications.</EmptyState>}
+        </div>
+      </Section>
+      <Section id="kyc" title="Identity verification queue" description="Private documents are opened using short-lived, permission-checked links.">
+        <div className="record-list">
+          {(kycResult.data ?? []).map((submission) => (
+            <RecordCard key={submission.id}>
+              <div className="record-heading"><strong>{submission.legal_name} · {submission.country_code}</strong><StatusPill status={submission.status} /></div>
+              <small>{formatDate(submission.created_at)} · Applicant {submission.user_id}</small>
+              {(kycDocuments.data ?? []).filter((document) => document.submission_id === submission.id).map((document) => (
+                <VerificationDocumentLink key={document.storage_path} path={document.storage_path} type={document.document_type} bucket="kyc-private" />
+              ))}
+              <KycReviewControl id={submission.id} />
+            </RecordCard>
+          ))}
+          {!kycResult.data?.length && <EmptyState>No identity submissions are awaiting review.</EmptyState>}
         </div>
       </Section>
       <Section id="pricing" title="Approved pricing and commissions" description="No default fares are invented. Activate a service only after approving its Lagos price schedule.">
@@ -533,6 +634,17 @@ async function renderAdminDashboard(client: Awaited<ReturnType<typeof createClie
         </div>
       </Section>
       <Section id="operations" title="Platform operations">
+        <h3 className="subsection-title">Customers, riders and drivers</h3>
+        <div className="record-list">
+          {(profilesResult.data ?? []).map((account) => (
+            <RecordCard key={account.id}>
+              <div className="record-heading"><strong>{account.full_name || account.email}</strong><StatusPill status={account.role} /></div>
+              <small>{account.email} · {account.phone ?? "Phone unverified"} · {formatDate(account.created_at)}</small>
+              <small>Account {account.id}</small>
+            </RecordCard>
+          ))}
+          {!profilesResult.data?.length && <EmptyState>No customer or partner accounts.</EmptyState>}
+        </div>
         <h3 className="subsection-title">Restaurants</h3>
         <div className="record-list">
           {(restaurantsResult.data ?? []).map((restaurant) => (
@@ -572,6 +684,17 @@ async function renderAdminDashboard(client: Awaited<ReturnType<typeof createClie
           {!ordersResult.data?.length && <EmptyState>No food orders yet.</EmptyState>}
         </div>
       </Section>
+      <Section id="payments" title="Payments and reconciliation" description="No online payment provider is active. These records are provider-verification records, not a simulated payment feed.">
+        <div className="record-list">
+          {(paymentsResult.data ?? []).map((payment) => (
+            <RecordCard key={payment.id}>
+              <div className="record-heading"><strong>{payment.currency} {payment.amount_minor} · {payment.country_code}</strong><StatusPill status={payment.status} /></div>
+              <small>{payment.provider} · {payment.provider_reference ?? "no provider reference"} · {formatDate(payment.created_at)}</small>
+            </RecordCard>
+          ))}
+          {!paymentsResult.data?.length && <EmptyState>No payment-provider transactions have been recorded.</EmptyState>}
+        </div>
+      </Section>
       <Section id="payouts" title="Payout review" description="Mark payouts paid only after the transfer is verified outside MOVANA. No payment-provider transfer is configured.">
         <div className="record-list">
           {(payoutsResult.data ?? []).map((payout) => (
@@ -584,7 +707,219 @@ async function renderAdminDashboard(client: Awaited<ReturnType<typeof createClie
           {!payoutsResult.data?.length && <EmptyState>No payout requests yet.</EmptyState>}
         </div>
       </Section>
+      <Section id="markets" title="Market configuration" description="The United Kingdom is staged but disabled until its payment, service-area, and operational requirements are configured and validated.">
+        <div className="record-list">
+          {(marketResult.data ?? []).map((market) => (
+            <RecordCard key={market.country_code}>
+              <div className="record-heading"><strong>{market.country_name} ({market.country_code})</strong><StatusPill status={market.enabled ? "enabled" : "disabled"} /></div>
+              <small>{market.currency_code} · {market.timezone_name}</small>
+              <MarketAvailabilityControl countryCode={market.country_code} enabled={market.enabled} />
+            </RecordCard>
+          ))}
+        </div>
+        <h3 className="subsection-title">Payment provider configuration</h3>
+        <div className="record-list">
+          {(providersResult.data ?? []).map((provider) => (
+            <RecordCard key={`${provider.country_code}-${provider.provider_code}`}>
+              <div className="record-heading"><strong>{provider.country_code} · {provider.provider_code}</strong><StatusPill status={provider.enabled ? "enabled" : "credentials required"} /></div>
+              <small>Server secrets required: {provider.required_secret_names.join(", ") || "none listed"}</small>
+              <small>Credentials are never stored in platform tables.</small>
+            </RecordCard>
+          ))}
+        </div>
+      </Section>
+      <Section id="staff" title="Delegated staff access" description="Staff cannot grant access, change the owner, or promote themselves.">
+        <StaffAccountForm />
+        <div className="record-list">
+          {(staffResult.data ?? []).map((staff) => (
+            <RecordCard key={staff.user_id}>
+              <div className="record-heading"><strong>{staff.profiles?.[0]?.full_name || staff.profiles?.[0]?.email || staff.user_id}</strong><StatusPill status={staff.active ? staff.staff_role.replaceAll("_", " ") : "inactive"} /></div>
+              <small>{staff.user_id} · Added {formatDate(staff.created_at)}</small>
+            </RecordCard>
+          ))}
+          {!staffResult.data?.length && <EmptyState>No delegated staff accounts.</EmptyState>}
+        </div>
+      </Section>
+      <Section id="audit" title="Administrative audit log">
+        <div className="record-list">
+          {(auditResult.data ?? []).map((event) => (
+            <RecordCard key={event.id}>
+              <div className="record-heading"><strong>{event.action.replaceAll("_", " ")}</strong><small>{formatDate(event.created_at)}</small></div>
+              <small>{event.entity_type} {event.entity_id ?? ""} · Actor {event.actor_id ?? "system"}</small>
+            </RecordCard>
+          ))}
+          {!auditResult.data?.length && <EmptyState>No administrative audit events recorded.</EmptyState>}
+        </div>
+      </Section>
     </>
+  );
+}
+
+async function renderStaffDashboard(client: Awaited<ReturnType<typeof createClient>>) {
+  const [{ data: staff }, { data: rawPermissions }] = await Promise.all([
+    client.from("staff_accounts").select("staff_role, active, restaurant_id").maybeSingle(),
+    client.rpc("get_my_platform_permissions"),
+  ]);
+  if (!staff?.active) {
+    return <ErrorNotice message="This account has no active delegated staff access. Contact the platform owner." />;
+  }
+  const permissions = new Set<string>((rawPermissions ?? []) as string[]);
+  const [kycResult, applicationsResult, payoutResult, ridesResult, deliveriesResult, ordersResult, restaurantsResult, profilesResult, notificationsResult, assignedRestaurantResult] = await Promise.all([
+    client.from("kyc_submissions").select("id, user_id, country_code, legal_name, status, created_at")
+      .in("status", ["pending", "in_review", "requires_information"]).order("created_at").limit(50),
+    client.from("partner_applications").select("id, applicant_id, kind, vehicle_type, vehicle_registration, restaurant_name, restaurant_address, created_at")
+      .eq("status", "pending").order("created_at").limit(50),
+    client.from("payout_requests").select("id, partner_id, amount_minor, status, created_at")
+      .order("created_at", { ascending: false }).limit(50),
+    client.from("rides").select("id, ride_type, status, pickup_label, dropoff_label, fare_minor, created_at")
+      .order("created_at", { ascending: false }).limit(30),
+    client.from("deliveries").select("id, status, pickup_address, dropoff_address, fare_minor, created_at")
+      .order("created_at", { ascending: false }).limit(30),
+    client.from("food_orders").select("id, status, total_minor, created_at")
+      .order("created_at", { ascending: false }).limit(30),
+    client.from("restaurants").select("id, name, is_active, address").order("name"),
+    client.from("profiles").select("id, full_name, email, role, created_at").order("created_at", { ascending: false }).limit(50),
+    client.from("notifications").select("id, user_id, category, title, body, created_at").order("created_at", { ascending: false }).limit(50),
+    staff.staff_role === "restaurant_manager" && staff.restaurant_id
+      ? client.from("restaurants").select("id, name, description, address, is_active").eq("id", staff.restaurant_id).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+  const kycIds = (kycResult.data ?? []).map((item) => item.id);
+  const [kycDocuments, applicationDocuments] = await Promise.all([
+    permissions.has("kyc.read") && kycIds.length
+      ? client.from("kyc_documents").select("submission_id, document_type, storage_path").in("submission_id", kycIds)
+      : Promise.resolve({ data: [], error: null }),
+    permissions.has("kyc.read") && applicationsResult.data?.length
+      ? client.from("partner_documents").select("partner_id, document_type, storage_path").in("partner_id", applicationsResult.data.map((application) => application.applicant_id))
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  const errors = [kycResult.error, applicationsResult.error, payoutResult.error, ridesResult.error, deliveriesResult.error, ordersResult.error, restaurantsResult.error, profilesResult.error, notificationsResult.error, assignedRestaurantResult.error, kycDocuments.error, applicationDocuments.error].filter(Boolean);
+  return (
+    <>
+      {errors.length > 0 && <ErrorNotice message="Some permission-scoped records could not be loaded. Confirm that the Milestone 3 migration is applied." />}
+      <div className="portal-alert"><ShieldCheck size={18} /><div><strong>{staff.staff_role.replaceAll("_", " ")}</strong><p>Access is limited to this role’s assigned responsibilities. PostgreSQL rechecks every privileged change.</p></div></div>
+      {permissions.has("kyc.read") && <Section id="staff-kyc" title="KYC review">
+        <div className="record-list">
+          {(kycResult.data ?? []).map((submission) => (
+            <RecordCard key={submission.id}>
+              <div className="record-heading"><strong>{submission.legal_name} · {submission.country_code}</strong><StatusPill status={submission.status} /></div>
+              <small>{formatDate(submission.created_at)} · Applicant {submission.user_id}</small>
+              {(kycDocuments.data ?? []).filter((document) => document.submission_id === submission.id).map((document) => (
+                <VerificationDocumentLink key={document.storage_path} path={document.storage_path} type={document.document_type} bucket="kyc-private" />
+              ))}
+              {permissions.has("kyc.review") && <KycReviewControl id={submission.id} />}
+            </RecordCard>
+          ))}
+          {!kycResult.data?.length && <EmptyState>No KYC submissions awaiting review.</EmptyState>}
+        </div>
+        <h3 className="subsection-title">Partner and restaurant applications</h3>
+        <div className="record-list">
+          {(applicationsResult.data ?? []).map((application) => {
+            const docs = (applicationDocuments.data ?? []).filter((document) => document.partner_id === application.applicant_id);
+            return <RecordCard key={application.id}>
+              <div className="record-heading"><strong>{application.kind === "partner" ? `${application.vehicle_type} partner` : application.restaurant_name}</strong><StatusPill status="pending" /></div>
+              <p>{application.kind === "partner" ? application.vehicle_registration : application.restaurant_address}</p>
+              {docs.map((document) => <VerificationDocumentLink key={document.storage_path} path={document.storage_path} type={document.document_type} />)}
+              {application.kind === "partner" && !hasRequiredPartnerDocuments(docs.map((document) => document.document_type)) && <small className="form-error">Identity and licence documents are required.</small>}
+              {permissions.has("kyc.review") && <ApplicationReviewControl id={application.id} />}
+            </RecordCard>;
+          })}
+          {!applicationsResult.data?.length && <EmptyState>No onboarding applications require review.</EmptyState>}
+        </div>
+      </Section>}
+      {permissions.has("finance.read") && <Section id="staff-finance" title="Payouts">
+        <div className="record-list">
+          {(payoutResult.data ?? []).map((payout) => (
+            <RecordCard key={payout.id}>
+              <div className="record-heading"><strong>{formatNaira(payout.amount_minor)}</strong><StatusPill status={payout.status} /></div>
+              <small>{formatDate(payout.created_at)} · Partner {payout.partner_id}</small>
+              {permissions.has("payouts.review") && <PayoutReviewControl id={payout.id} status={payout.status} />}
+            </RecordCard>
+          ))}
+          {!payoutResult.data?.length && <EmptyState>No payout requests.</EmptyState>}
+        </div>
+      </Section>}
+      {permissions.has("customers.read") && <Section id="staff-customers" title="Customer support records">
+        <div className="record-list">{(profilesResult.data ?? []).map((account) => (
+          <RecordCard key={account.id}>
+            <div className="record-heading"><strong>{account.full_name || account.email}</strong><StatusPill status={account.role} /></div>
+            <small>{account.email} · {formatDate(account.created_at)} · {account.id}</small>
+          </RecordCard>
+        ))}{!profilesResult.data?.length && <EmptyState>No customer accounts.</EmptyState>}</div>
+        {permissions.has("notifications.read") && <div className="record-list">{(notificationsResult.data ?? []).map((notice) => (
+          <RecordCard key={notice.id}>
+            <div className="record-heading"><strong>{notice.title}</strong><StatusPill status={notice.category} /></div>
+            <p>{notice.body}</p><small>Recipient {notice.user_id} · {formatDate(notice.created_at)}</small>
+          </RecordCard>
+        ))}{!notificationsResult.data?.length && <EmptyState>No in-app notifications have been recorded.</EmptyState>}</div>}
+      </Section>}
+      {permissions.has("rides.read") && <Section id="staff-operations" title="Ride and delivery operations">
+        <div className="record-list">{(ridesResult.data ?? []).map((ride) => (
+          <RecordCard key={ride.id}>
+            <div className="record-heading"><strong>{ride.ride_type} ride · {formatNaira(ride.fare_minor)}</strong><StatusPill status={ride.status} /></div>
+            <p>{ride.pickup_label} → {ride.dropoff_label}</p><small>{formatDate(ride.created_at)}</small>
+          </RecordCard>
+        ))}</div>
+        <div className="record-list">{(deliveriesResult.data ?? []).map((item) => (
+          <RecordCard key={item.id}>
+            <div className="record-heading"><strong>Package delivery · {formatNaira(item.fare_minor)}</strong><StatusPill status={item.status} /></div>
+            <p>{item.pickup_address} → {item.dropoff_address}</p>
+          </RecordCard>
+        ))}</div>
+      </Section>}
+      {permissions.has("restaurants.read") && <Section id="staff-restaurants" title="Restaurants and orders">
+        <div className="record-list">{(restaurantsResult.data ?? []).map((restaurant) => (
+          <RecordCard key={restaurant.id}>
+            <div className="record-heading"><strong>{restaurant.name}</strong><StatusPill status={restaurant.is_active ? "active" : "inactive"} /></div>
+            <p>{restaurant.address}</p>
+          </RecordCard>
+        ))}</div>
+        {permissions.has("orders.read") && <div className="record-list">{(ordersResult.data ?? []).map((order) => (
+          <RecordCard key={order.id}>
+            <div className="record-heading"><strong>Restaurant order</strong><StatusPill status={order.status} /></div>
+            <small>{formatNaira(order.total_minor)} · {formatDate(order.created_at)}</small>
+            {["placed", "accepted", "preparing", "ready"].includes(order.status) && <FoodOrderStatusControl id={order.id} status={order.status} />}
+          </RecordCard>
+        ))}</div>}
+      </Section>}
+      {staff.staff_role === "restaurant_manager" && assignedRestaurantResult.data && <Section id="assigned-restaurant" title="Assigned restaurant management">
+        <RestaurantProfileForm
+          restaurantId={assignedRestaurantResult.data.id}
+          name={assignedRestaurantResult.data.name}
+          address={assignedRestaurantResult.data.address}
+          description={assignedRestaurantResult.data.description}
+        />
+        <MenuItemForm restaurantId={assignedRestaurantResult.data.id} />
+        <AssignedRestaurantMenu client={client} restaurantId={assignedRestaurantResult.data.id} />
+      </Section>}
+      {permissions.has("dashboard.read") && permissions.size === 1 && (
+        <EmptyState>No operational modules are assigned to this account.</EmptyState>
+      )}
+    </>
+  );
+}
+
+async function AssignedRestaurantMenu({
+  client,
+  restaurantId,
+}: {
+  client: Awaited<ReturnType<typeof createClient>>;
+  restaurantId: string;
+}) {
+  const { data, error } = await client.from("menu_items")
+    .select("id, name, description, price_minor, available")
+    .eq("restaurant_id", restaurantId).order("name");
+  if (error) return <ErrorNotice message="Assigned menu items could not be loaded." />;
+  return (
+    <div className="record-list">
+      {(data ?? []).map((item) => (
+        <RecordCard key={item.id}>
+          <div className="record-heading"><strong>{item.name}</strong><span>{formatNaira(item.price_minor)}</span></div>
+          <p>{item.description}</p><MenuAvailabilityControl id={item.id} available={item.available} />
+        </RecordCard>
+      ))}
+      {!data?.length && <EmptyState>This restaurant has no menu items.</EmptyState>}
+    </div>
   );
 }
 
