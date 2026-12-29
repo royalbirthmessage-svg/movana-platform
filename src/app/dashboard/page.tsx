@@ -13,6 +13,7 @@ import { cookies } from "next/headers";
 import { signOut } from "@/app/login/actions";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
+import { logSupabaseError, repairOwnProfile } from "@/lib/profile";
 import { formatNaira } from "@/lib/fare";
 import { calculateCommission } from "@/lib/commission";
 import { calculateAvailableEarnings, hasRequiredPartnerDocuments } from "@/lib/workflows";
@@ -930,14 +931,37 @@ export default async function DashboardPage() {
   const client = await createClient();
   const { data: { user }, error: userError } = await client.auth.getUser();
   if (userError || !user) redirect("/login");
-  const { data: profile, error: profileError } = await client
+  let { data: profile, error: profileError } = await client
     .from("profiles")
     .select("full_name, role")
     .eq("id", user.id)
-    .single();
+    .maybeSingle();
+
+  if (!profileError && !profile) {
+    const repaired = await repairOwnProfile(client);
+    if (repaired) {
+      ({ data: profile, error: profileError } = await client
+        .from("profiles")
+        .select("full_name, role")
+        .eq("id", user.id)
+        .maybeSingle());
+    }
+  }
 
   if (profileError || !profile) {
-    return <main className="portal-page"><section className="portal-main"><ErrorNotice message="We couldn’t load your account profile. Please refresh or contact MOVANA support." /></section></main>;
+    if (profileError) {
+      logSupabaseError("movana.dashboard.profile_load_failed", profileError);
+    } else {
+      console.error("movana.dashboard.profile_missing_after_repair");
+    }
+    return (
+      <main className="portal-page">
+        <section className="portal-main">
+          <ErrorNotice message="Your sign-in succeeded, but your account profile is unavailable. Sign out and try again. If this continues, contact MOVANA support and quote AUTH_PROFILE_UNAVAILABLE." />
+          <form action={signOut}><button className="portal-signout" type="submit">Sign out</button></form>
+        </section>
+      </main>
+    );
   }
 
   const roleValue: unknown = profile.role;
