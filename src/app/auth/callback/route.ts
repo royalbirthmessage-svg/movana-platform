@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isSupabaseConfigured } from "@/lib/env";
+import { logSupabaseError } from "@/lib/profile";
 import { createClient } from "@/lib/supabase/server";
 
 export async function GET(request: NextRequest) {
@@ -20,7 +21,10 @@ export async function GET(request: NextRequest) {
 
   const supabase = await createClient();
   const { error } = await supabase.auth.exchangeCodeForSession(code);
-  if (error) return NextResponse.redirect(new URL("/login?callback=error", origin));
+  if (error) {
+    logSupabaseError("movana.auth.callback_exchange_failed", error);
+    return NextResponse.redirect(new URL("/login?callback=error", origin));
+  }
 
   return NextResponse.redirect(destination);
 }

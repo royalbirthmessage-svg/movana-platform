@@ -24,7 +24,7 @@ Food orders are pickup-only. Online payment is disabled. Cash ledger entries rep
 
 ## Milestone 3 additions
 
-- **Authentication:** Supabase email/password registration and sign-in remain available to customers and future partners. Signup never accepts a role. Password-recovery email links exchange through the existing PKCE callback, require a one-time authenticated reset session, and globally sign out sessions after password changes. Logout uses Supabase global scope. Server-rendered requests validate users through the existing cookie/session refresh proxy.
+- **Authentication:** Supabase email/password registration and sign-in remain available to customers and future partners. Signup never accepts a role. Password-recovery email links exchange through the existing PKCE callback, require a one-time authenticated reset session, and globally sign out sessions after password changes. Logout uses Supabase global scope. Server-rendered requests validate users through the existing cookie/session refresh proxy. A missing profile is repaired only for the signed-in user with a database function that always assigns the `customer` role; it cannot assign administrator or staff permissions.
 - **Phone verification:** Signed-in accounts can request and confirm Supabase Auth phone-change OTPs using E.164 numbers. Verified phone state is synchronized from `auth.users`; KYC approval requires a verified phone. Configure an SMS provider and rate limits in Supabase Auth before enabling this flow.
 - **KYC:** Users submit legal name, birth date, country, address, identity type and only the last four identity characters. Identity, profile-photo and partner vehicle files are signature-checked and stored in a private `kyc-private` bucket. KYC officers can inspect files using 120-second signed URLs, request information, approve/reject, and create in-app notifications and audit records. Partner/restaurant application approval now requires approved identity verification.
 - **Owner and staff control:** `platform_ownership` is a one-time immutable owner binding. Only the owner can delegate or revoke staff roles. Operations, finance, KYC, support and restaurant manager roles have database-defined read/write grants; staff cannot assign roles or replace the owner. KYC decisions and finance payout actions are permission-checked in Postgres. `/dashboard` is the exact administrative URL; owner and delegated staff accounts receive the appropriate role-scoped view.
@@ -64,7 +64,7 @@ Staff roles are `operations_manager`, `finance_manager`, `kyc_officer`, `custome
 
 ### Milestone 3 integration and production limits
 
-- Configure Supabase project URL/anon key and server-only service role key; apply all three migrations in timestamp order.
+- Configure Supabase project URL/anon key and server-only service role key; apply all four migrations in timestamp order.
 - Configure Supabase Auth email delivery, email confirmation, recovery redirect allowlist and SMS/phone-change provider. Supabase’s provider/rate limits and real message delivery have not been tested here.
 - Google Routes needs its server-side API key, billing, Routes API permissions and field validation for `TWO_WHEELER`.
 - Payment transaction/market tables are foundations only. There is no Paystack/Stripe checkout, signed webhook endpoint, settlement reconciliation or automatic payout integration. Do not accept online payments or record provider transactions as paid. Payout status `paid` is blocked until the webhook integration writes a verified success confirmation.
@@ -86,9 +86,16 @@ Staff roles are `operations_manager`, `finance_manager`, `kyc_officer`, `custome
    - `supabase/migrations/202612270001_foundation.sql`
    - `supabase/migrations/202612280001_milestone_2_workflows.sql`
    - `supabase/migrations/202612290001_security_markets_kyc.sql`
+   - `supabase/migrations/202612300001_auth_profile_repair.sql`
    Optionally run `supabase/seed.sql`; it inserts only missing 8% motorcycle/10% car commission rules. It does not create demonstration customers, fares, menu items or transactions.
 4. In Supabase Auth, set the Site URL and exact callback allowlist (for local development, `http://localhost:3000/auth/callback`). Configure email delivery and confirmation.
 5. Start with `npm run dev`, then open `http://localhost:3000`. The customer/partner/admin dashboard URL is `http://localhost:3000/dashboard`.
+
+### Authentication profile troubleshooting
+
+New auth users receive a customer profile from the `auth.users` insert trigger. Migration `202612300001_auth_profile_repair.sql` reinstalls that trigger idempotently, backfills missing profiles as customers, and provides a signed-in-user-only repair RPC. The RPC cannot alter an existing profile or assign administrator/staff roles. Profile reads continue to use the existing self/admin RLS policy.
+
+Server logs use `movana.auth.*`, `movana.profile.*`, and `movana.dashboard.profile_load_failed` event names with Supabase error code/message details and no credentials. If the dashboard shows `AUTH_PROFILE_UNAVAILABLE`, check those server logs, confirm all migrations are applied to the same Supabase project referenced by Vercel, and validate the auth-user trigger and the user's own profile row. Never repair a user by granting elevated roles or disabling RLS.
 
 Without `GOOGLE_MAPS_API_KEY`, ride and package route quoting is disabled with an explicit error. Without `SUPABASE_SERVICE_ROLE_KEY`, server-issued quotes cannot be persisted and booking remains unavailable. Without active administrator-approved pricing, that service cannot be quoted. These integrations have not been exercised against live credentials in this environment.
 
@@ -123,7 +130,7 @@ npm run lint       # ESLint
 npm run build      # optimized production build
 ```
 
-Tests cover 8%/10% commission math, fare minimum/rounding, Google Routes request/response and fail-closed behavior, cart validation, allowed workflow transitions, auth/reset/phone contracts, KYC document requirements, owner/staff permission migration contracts, payout provider-confirmation guards, and payout-reserved earnings. Migration grammar is parsed locally. No Supabase project or Google/Paystack/Stripe credentials were available here, so migration execution, database/RLS integration tests and live provider/e2e flows could not be run. No fake provider response is used at runtime.
+Tests cover 8%/10% commission math, fare minimum/rounding, Google Routes request/response and fail-closed behavior, cart validation, allowed workflow transitions, auth/reset/phone contracts, profile-trigger repair and retrieval contracts, KYC document requirements, owner/staff permission migration contracts, payout provider-confirmation guards, and payout-reserved earnings. Migration grammar is parsed locally. No Supabase project or Google/Paystack/Stripe credentials were available here, so migration execution, database/RLS integration tests and live provider/e2e flows could not be run. No fake provider response is used at runtime.
 
 ## Deployment and outstanding requirements
 
@@ -134,6 +141,7 @@ Before a public Lagos launch, complete or configure:
 - Google Routes billing/API permissions, `TWO_WHEELER` availability for the chosen region, service-area boundaries, accurate address workflows and field testing.
 - Administrator approval of real fare schedules, taxes/fees policy, restaurant terms and cancellation/support policies.
 - Supabase integration tests for RLS isolation, security-definer functions, application review, quote reuse/expiry, concurrent job acceptance, order state and ledger idempotency.
+- Apply `202612300001_auth_profile_repair.sql` to the production Supabase project and verify its migration history; validate login, email-confirmation callback, profile repair, and role isolation with real test accounts. The current environment has no Vercel CLI, Supabase CLI, deployment variables, or authorized secret metadata, so target project IDs, Vercel environment variable names/targets, and production migration status were not inspectable.
 - Paystack test credentials, signed webhook verification, duplicate-event protection and payment/refund reconciliation before enabling online methods.
 - Reconciled cash reporting and verified partner identity/vehicle documents, administrator audit process, data-retention/privacy and operational reviews.
 - Payout provider configuration and fee disclosure before any withdrawal is called free or automated.

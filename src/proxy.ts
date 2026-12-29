@@ -22,7 +22,14 @@ export async function proxy(request: NextRequest) {
     },
   });
 
-  await supabase.auth.getUser();
+  const { error } = await supabase.auth.getUser();
+  if (error) {
+    console.error("movana.auth.session_refresh_failed", {
+      code: error.code ?? null,
+      status: error.status ?? null,
+      message: error.message,
+    });
+  }
   return response;
 }
 

@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { redirect } from "next/navigation";
 import { isSupabaseConfigured } from "@/lib/env";
+import { logSupabaseError } from "@/lib/profile";
 import { createClient } from "@/lib/supabase/server";
 
 export type AuthFormState = { error?: string } | undefined;
@@ -29,7 +30,10 @@ export async function signIn(
 
   const supabase = await createClient();
   const { error } = await supabase.auth.signInWithPassword(fields.data);
-  if (error) return { error: "We couldn’t sign you in with those details. Check them and try again." };
+  if (error) {
+    logSupabaseError("movana.auth.sign_in_failed", error);
+    return { error: "We couldn’t sign you in with those details. Check them and try again." };
+  }
 
   redirect("/dashboard");
 }
@@ -59,7 +63,10 @@ export async function signUp(
         : {}),
     },
   });
-  if (error) return { error: "We couldn’t create your account. Check your details or try signing in." };
+  if (error) {
+    logSupabaseError("movana.auth.sign_up_failed", error);
+    return { error: "We couldn’t create your account. Check your details or try signing in." };
+  }
 
   if (data.session) redirect("/dashboard");
   redirect("/login?registered=1");
